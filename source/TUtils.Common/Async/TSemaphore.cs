@@ -14,7 +14,7 @@ namespace TUtils.Common.Async
 		private readonly CancellationToken? _cancellationToken;
 		private readonly bool _reentranceable;
 		private readonly SemaphoreSlim _concurrencySemaphore = new SemaphoreSlim(1, 1);
-		private readonly static Guid _taskStorageId = Guid.NewGuid();
+		private readonly Guid _taskStorageId = Guid.NewGuid();
 		private TaskStorage<BoxedObject<int>> _taskStorage;
 
 		#endregion
@@ -55,12 +55,16 @@ namespace TUtils.Common.Async
 
 			try
 			{
-				var waitResult = await WaitEndless();
-				mustCallRelease = waitResult.mustCallRelease;
-
-				if (!waitResult.succeeded)
+				if (!HandleReentrance())
 				{
-					return;
+					var waitResult = await WaitEndless();
+					mustCallRelease = waitResult.mustCallRelease;
+
+					if (!waitResult.succeeded)
+					{
+						return;
+					}
+
 				}
 
 				await action();
@@ -77,14 +81,17 @@ namespace TUtils.Common.Async
 
 			try
 			{
-				var waitResult = await WaitEndless();
-				mustCallRelease = waitResult.mustCallRelease;
-
-				if (!waitResult.succeeded)
+				if (!HandleReentrance())
 				{
-					return default;
-				}
+					var waitResult = await WaitEndless();
+					mustCallRelease = waitResult.mustCallRelease;
 
+					if (!waitResult.succeeded)
+					{
+						return default;
+					}
+
+				}
 				return await action();
 			}
 			finally
@@ -96,14 +103,18 @@ namespace TUtils.Common.Async
 		public async Task<bool> TryDoSynchronizedWithTimeout(TimeSpan timeout, Func<Task> action)
 		{
 			bool mustCallRelease = false;
+
 			try
 			{
-				var waitResult = await WaitWithTimeout(timeout);
-				mustCallRelease = waitResult.mustCallRelease;
-
-				if (!waitResult.succeeded)
+				if (!HandleReentrance())
 				{
-					return false;
+					var waitResult = await WaitWithTimeout(timeout);
+					mustCallRelease = waitResult.mustCallRelease;
+
+					if (!waitResult.succeeded)
+					{
+						return false;
+					}
 				}
 
 				await action();
@@ -121,12 +132,15 @@ namespace TUtils.Common.Async
 
 			try
 			{
-				var waitResult = await WaitWithTimeout(timeout);
-				mustCallRelease = waitResult.mustCallRelease;
-
-				if (!waitResult.succeeded)
+				if (!HandleReentrance())
 				{
-					return (succeeded:false, result:default);
+					var waitResult = await WaitWithTimeout(timeout);
+					mustCallRelease = waitResult.mustCallRelease;
+
+					if (!waitResult.succeeded)
+					{
+						return (succeeded: false, result: default);
+					}
 				}
 
 				var res = await action();
@@ -151,7 +165,10 @@ namespace TUtils.Common.Async
 
 			if(_reentranceable)
 			{
-				_taskStorage.Value.Value--;
+				if (_taskStorage.Value != null)
+				{
+					_taskStorage.Value.Value--;
+				}
 			}
 		}
 
@@ -165,11 +182,6 @@ namespace TUtils.Common.Async
 
 		private async Task<(bool succeeded, bool mustCallRelease)> WaitEndless()
 		{
-			if (HandleReentrance())
-			{
-				return (succeeded: true, mustCallRelease: false);
-			}
-
 			if(_cancellationToken.HasValue)
 			{
 				_cancellationToken.Value.ThrowIfCancellationRequested();
@@ -186,6 +198,11 @@ namespace TUtils.Common.Async
 		{
 			if(_reentranceable)
 			{
+				if (_taskStorage.Value == null)
+				{
+					_taskStorage.Value = new BoxedObject<int>();
+				}
+
 				bool isReentrance = _taskStorage.Value.Value > 0;
 				_taskStorage.Value.Value++;
 				return isReentrance;
@@ -196,11 +213,6 @@ namespace TUtils.Common.Async
 
 		private async Task<(bool succeeded, bool mustCallRelease)> WaitWithTimeout(TimeSpan timeout)
 		{
-			if (HandleReentrance())
-			{
-				return (succeeded:true, mustCallRelease: false);
-			}
-
 			bool entered;
 
 			if (_cancellationToken.HasValue)

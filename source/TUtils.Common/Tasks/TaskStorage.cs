@@ -21,14 +21,19 @@ public sealed class TaskStorage<T> where T : class
         get
         {
             var dict = _context.Value ??= new ConcurrentDictionary<string, object>();
-            if (dict.TryGetValue(Key, out var obj) && obj is T val && val != null)
-                return val;
+            if (dict.TryGetValue(Key, out var obj) && obj is T val)
+            {
+	            return val;
+            }
 
             return null;
         }
         set
         {
-            if (value == null) throw new ArgumentNullException(nameof(value));
+            if (value == null)
+            {
+	            throw new ArgumentNullException(nameof(value));
+            }
             var dict = _context.Value ??= new ConcurrentDictionary<string, object>();
             dict[Key] = value;
         }
