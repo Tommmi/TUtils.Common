@@ -58,6 +58,11 @@ namespace TUtils.Common.Logging
 
 		void LogException(Exception exception,params ILogValue[] additionalLogValues);
 
+		void LogException(
+			object loggingInstance,
+			Exception exception,
+			params ILogValue[] additionalLogValues);
+
 		bool IsActive(
 			LogSeverityEnum errorLevel,
 			string strNamespace,

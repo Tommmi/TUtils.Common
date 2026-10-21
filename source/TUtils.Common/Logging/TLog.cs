@@ -507,11 +507,32 @@ namespace TUtils.Common.Logging
 
 		public void LogException(Exception exception, params ILogValue[] additionalLogValues)
 		{
-			var strNamespace = exception.GetType().FullName;
-			if (!IsActive(LogSeverityEnum.ERROR, strNamespace))
-				return;
-			Write(
+			LogException(
 				loggingInstance: null,
+				exception: exception,
+				additionalLogValues: additionalLogValues);
+		}
+
+		public void LogException(
+			object loggingInstance,
+			Exception exception,
+			params ILogValue[] additionalLogValues)
+		{
+			if (exception == null)
+				throw new ArgumentNullException(nameof(exception));
+			var strNamespace = loggingInstance == null
+				? exception.GetType().FullName
+				: null;
+			if (!IsActive(
+					loggingInstance: loggingInstance,
+					strNamespace: strNamespace,
+					errorLevel: LogSeverityEnum.ERROR,
+					additionalLogValues: additionalLogValues))
+			{
+				return;
+			}
+			Write(
+				loggingInstance: loggingInstance,
 				strNamespace: strNamespace,
 				errorLevel: LogSeverityEnum.ERROR,
 				e: exception,

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -13,12 +13,11 @@ namespace TUtils.Common.Logging
 		private readonly ITLog _log;
 		private readonly ICallerContext _callerContext;
 		private readonly object _loggingInstance;
-		private static IDictionary<string, Guid> _knownLogGuids = new ConcurrentDictionary<string, Guid>();
-		private static object _sync = new object();
+		private static readonly ConcurrentDictionary<string, Guid> _knownLogGuids = new();
 
 		public Logger(
 			ITLog log,
-			ICallerContext callerContext, 
+			ICallerContext callerContext,
 			object loggingInstance)
 		{
 			_log = log;
@@ -26,54 +25,94 @@ namespace TUtils.Common.Logging
 			_loggingInstance = loggingInstance;
 		}
 
-		public void LogInfo(Func<object> map = null, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0)
+		public void LogInfo(
+			Func<object> map = null,
+			[CallerMemberName] string memberName = "",
+			[CallerLineNumber] int lineNumber = 0)
 		{
-			if (_log.IsActive(LogSeverityEnum.INFO, loggingInstance: _loggingInstance))
+			Log(LogSeverityEnum.INFO, map, exception: null, memberName: memberName, lineNumber: lineNumber);
+		}
+
+		public void LogWarn(
+			Func<object> map = null,
+			[CallerMemberName] string memberName = "",
+			[CallerLineNumber] int lineNumber = 0)
+		{
+			Log(LogSeverityEnum.WARNING, map, exception: null, memberName: memberName, lineNumber: lineNumber);
+		}
+
+		public void LogError(
+			Func<object> map = null,
+			Exception e = null,
+			[CallerMemberName] string memberName = "",
+			[CallerLineNumber] int lineNumber = 0)
+		{
+			Log(LogSeverityEnum.ERROR, map, exception: e, memberName: memberName, lineNumber: lineNumber);
+		}
+
+		private void Log(LogSeverityEnum severity, Func<object> map, Exception exception, string memberName, int lineNumber)
+		{
+			var logValues = GetLogValues(map, memberName: memberName, lineNumber: lineNumber);
+			if (exception == null)
 			{
-				_log.LogWithAdditionalValues(LogSeverityEnum.INFO, loggingInstance:_loggingInstance, withStackTrace:false, formattedText:string.Empty,parameters:null,GetLogValues(map,memberName:memberName,lineNumber:lineNumber));
+				_log.LogWithAdditionalValues(
+					errorLevel: severity,
+					loggingInstance: _loggingInstance,
+					withStackTrace: false,
+					formattedText: string.Empty,
+					parameters: null,
+					additionalLogValues: logValues);
+				return;
 			}
-		}
 
-		public void LogWarn(Func<object> map = null, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0)
-		{
-			_log.LogWithAdditionalValues(LogSeverityEnum.WARNING, loggingInstance: _loggingInstance, withStackTrace: false, formattedText: string.Empty, parameters: null, GetLogValues(map, memberName: memberName, lineNumber: lineNumber));
-		}
-
-		public void LogError(Func<object> map = null, Exception e = null, [CallerMemberName] string memberName = "", [CallerLineNumber] int lineNumber = 0)
-		{
-			_log.LogWithAdditionalValues(LogSeverityEnum.WARNING, loggingInstance: _loggingInstance, withStackTrace: false, formattedText: string.Empty, parameters: null, GetLogValues(map, memberName: memberName, lineNumber: lineNumber));
+			_log.LogException(
+				loggingInstance: _loggingInstance,
+				exception: exception,
+				additionalLogValues: logValues);
 		}
 
 		private ILogValue[] GetLogValues(Func<object> map, string memberName, int lineNumber)
 		{
-			List<ILogValue> logValues = new List<ILogValue>();
+			var logValues = new List<ILogValue>();
+			AddCallerContextLogValues(logValues);
+			AddMappedLogValues(logValues, map);
+			AddCallerInfoLogValues(logValues, memberName: memberName, lineNumber: lineNumber);
+			return logValues.ToArray();
+		}
 
-			if (map != null)
+		private void AddCallerContextLogValues(List<ILogValue> logValues)
+		{
+			if (_callerContext == null)
 			{
-				var valueMap = map();
-				var type = valueMap.GetType();
-				var properties = type.GetProperties();
-				lock (_sync)
-				{
-					foreach (var property in properties)
-					{
-						var name = property.Name;
-						var value = property.GetValue(valueMap)?.ToString();
-						if (!_knownLogGuids.TryGetValue(name, out var guid))
-						{
-							_knownLogGuids[name] = guid = Guid.NewGuid();
-						}
-
-						logValues.Add(new LogValue(
-							loggingValueId: new LoggingValueKey(
-								guid: guid,
-								elementName: name,
-								isFilterable: false),
-							logValue: value));
-					}
-				}
+				return;
 			}
 
+			foreach (var keyValuePair in _callerContext)
+			{
+				logValues.Add(CreateAdditionalLogValue(keyValuePair.Key, keyValuePair.Value));
+			}
+		}
+
+		private void AddMappedLogValues(List<ILogValue> logValues, Func<object> map)
+		{
+			if (map == null)
+			{
+				return;
+			}
+
+			var valueMap = map();
+			var type = valueMap.GetType();
+			var properties = type.GetProperties();
+			foreach (var property in properties)
+			{
+				var name = property.Name;
+				var value = property.GetValue(valueMap)?.ToString();
+				logValues.Add(CreateAdditionalLogValue(name, value));
+			}
+		}
+
+		private void AddCallerInfoLogValues(List<ILogValue> logValues, string memberName, int lineNumber)
+		{
 			var st = new StackTrace(skipFrames: 0, fNeedFileInfo: false);
 			var frames = st.GetFrames() ?? [];
 
@@ -81,33 +120,24 @@ namespace TUtils.Common.Logging
 				frames.Select(f => f.GetMethod()?.DeclaringType)
 					.FirstOrDefault(t =>
 						t != null
-						&& t != this.GetType());
+						&& t != GetType());
 
 			var className = externalType?.FullName ?? "<unknown>";
 
-			logValues.Add(new LogValue(
-				loggingValueId: new LoggingValueKey(
-					guid: PredefinedLoggingValueIDs.Class.Guid,
-					elementName: PredefinedLoggingValueIDs.Class.ElementName,
-					isFilterable: true),
-				logValue: className));
+			logValues.Add(new LogValue(PredefinedLoggingValueIDs.Class, className));
+			logValues.Add(new LogValue(PredefinedLoggingValueIDs.Action, memberName));
+			logValues.Add(new LogValue(PredefinedLoggingValueIDs.Line, lineNumber.ToString()));
+		}
 
-			logValues.Add(new LogValue(
+		private static ILogValue CreateAdditionalLogValue(string name, string value)
+		{
+			var guid = _knownLogGuids.GetOrAdd(name, _ => Guid.NewGuid());
+			return new LogValue(
 				loggingValueId: new LoggingValueKey(
-					guid: PredefinedLoggingValueIDs.Action.Guid,
-					elementName: PredefinedLoggingValueIDs.Action.ElementName,
-					isFilterable: true),
-				logValue: memberName));
-
-			logValues.Add(new LogValue(
-				loggingValueId: new LoggingValueKey(
-					guid: PredefinedLoggingValueIDs.Line.Guid,
-					elementName: PredefinedLoggingValueIDs.Line.ElementName,
+					guid: guid,
+					elementName: name,
 					isFilterable: false),
-				logValue: lineNumber.ToString()));
-
-
-			return logValues.ToArray();
+				logValue: value);
 		}
 	}
 }
