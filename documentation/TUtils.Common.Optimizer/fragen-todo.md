@@ -8,6 +8,7 @@
 | T-01 | Abnahme aller Anforderungen (v1.0). | erledigt (v1.0) |
 | T-02 | Freigegebene Fassung `spezifikation.md` erzeugen. | erledigt |
 | T-03 | Implementierung gemäß Abschnitt 9 der Spezifikation. | erledigt (19 Tests grün) |
-| T-04 | Abnahme der neuen und geänderten Anforderungen in `spezifikation-entwurf.md` (v2.0). | offen |
-| T-05 | Nach Abnahme: v1.0 archivieren, Entwurf wird `spezifikation.md`, Verweis in der README anpassen. | offen |
+| T-04 | Abnahme der neuen und geänderten Anforderungen (v2.0). | erledigt (2026-12-30) |
+| T-05 | v1.0 archivieren, v2.0 als `spezifikation.md` freigeben. | erledigt |
 | T-06 | Implementierung v2.0 (Sprung + lokaler Abstieg, adaptive Sprungstärke). | erledigt (41 Tests grün) |
+| T-07 | NuGet-Paket `TUtils2.Common.Optimizer` veröffentlichen. | offen |

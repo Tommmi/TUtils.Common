@@ -9,6 +9,23 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <PackageId>TUtils2.Common.Optimizer</PackageId>
+    <Description>Finds a good order (permutation) of objects for a black-box evaluation function, using an iterated local search with adaptive jump strength.</Description>
+    <Authors>Tommmi</Authors>
+    <PackageTags>optimization;permutation;iterated-local-search;metaheuristic;tsp</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/Tommmi/TUtils.Common</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Tommmi/TUtils.Common</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="TUtils.Common.Optimizer.Test" />
   </ItemGroup>

@@ -24,9 +24,10 @@ Vom User getroffene Entscheidungen und abgelehnte Vorschläge. Vor neuen Vorschl
 | E-18 | Ablage Plan | `documentation\TUtils.Common.Optimizer\` im Repo TUtils.Common | Session-Ordner |
 | E-19 | Projektname | TUtils.Common.Optimizer (ersetzt frühere Angabe „TUtils.Common.Optimization“) | – |
 | E-20 | Namensgebung | Ordner, Projekt, Namespace und Doku-Ordner heißen einheitlich `TUtils.Common.Optimizer`. | Unterschiedliche Namen |
-| E-21 | Auslieferung | Kein eigenes NuGet-Paket, keine Build-/Upload-Skripte; nur Projekt in `TUtils3.sln`. | Eigenes NuGet-Paket |
+| E-21 | Auslieferung | *Ersetzt durch E-27.* Kein eigenes NuGet-Paket, keine Build-/Upload-Skripte; nur Projekt in `TUtils3.sln`. | Eigenes NuGet-Paket |
 | E-22 | Annahmen | *FA-04 und FA-15 entfallen durch E-23.* FA-04, FA-07, FA-12, FA-13, FA-15, FA-16, FA-17 wie im Entwurf vom User bestätigt. | – |
 | E-23 | Suchverfahren | Iterierte lokale Suche (Sprung + lokaler Abstieg) ersetzt die Baumsuche; `BatchSize` und `Depth` entfallen. | Baumsuche als zweiten Suchmodus behalten |
 | E-24 | Sprungstärke | Adaptiv, als austauschbare Klasse hinter `IJumpStrengthStrategy`. Start 3; 3 Rückfälle in Folge → × 1,5; 10 Fehlversuche → + 1; Verbesserung → zurück auf Start. | Feste Sprungstärke |
 | E-25 | Abstieg | Erste Verbesserung übernehmen. | Beste aller Nachbarn; per Option umschaltbar |
 | E-26 | Sprünge pro Runde | Immer genau einer. | Konfigurierbar (`JumpsPerRound`) |
+| E-27 | Auslieferung | Eigenes NuGet-Paket `TUtils2.Common.Optimizer` ohne Abhängigkeit zu `TUtils2.Common`; Upload über das gemeinsame Skript `buildAndUploadNuget.ps1`. | Aufnahme in `TUtils2.Common` |

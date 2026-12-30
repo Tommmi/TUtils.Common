@@ -2,7 +2,9 @@
 
 Searches an order (permutation) of a set of unique objects that minimizes a black-box function `f(x) → double`.
 
-Specification: `documentation\TUtils.Common.Optimizer\` (`spezifikation-entwurf.md`, version 2.0)
+NuGet package: `TUtils2.Common.Optimizer` (.NET 10, no dependencies)
+
+Specification (German): [documentation/TUtils.Common.Optimizer](https://github.com/Tommmi/TUtils.Common/tree/master/documentation/TUtils.Common.Optimizer)
 
 ## Algorithm
 
