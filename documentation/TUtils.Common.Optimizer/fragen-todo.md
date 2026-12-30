@@ -11,4 +11,4 @@
 | T-04 | Abnahme der neuen und geänderten Anforderungen (v2.0). | erledigt (2026-12-30) |
 | T-05 | v1.0 archivieren, v2.0 als `spezifikation.md` freigeben. | erledigt |
 | T-06 | Implementierung v2.0 (Sprung + lokaler Abstieg, adaptive Sprungstärke). | erledigt (41 Tests grün) |
-| T-07 | NuGet-Paket `TUtils2.Common.Optimizer` veröffentlichen. | offen |
+| T-07 | NuGet-Paket `TUtils2.Common.Optimizer` veröffentlichen. | erledigt (0.0.1, 2026-12-30) |
