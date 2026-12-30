@@ -23,14 +23,8 @@ internal sealed class RunState<T>
         _progress = progress;
     }
 
-    public int[] BestIndices
-    {
-        get
-        {
-            lock (_sync)
-                return _bestIndices;
-        }
-    }
+    /// <summary>Number of calls of the evaluation function so far.</summary>
+    public long EvaluationCount => Interlocked.Read(ref _evaluationCount);
 
     public void RecordEvaluation() => Interlocked.Increment(ref _evaluationCount);
 
@@ -77,10 +71,10 @@ internal sealed class RunState<T>
             reason, _round, Map(_bestIndices), _bestValue, CreateStatistics()));
 
     private OptimizationStatistics CreateStatistics() => new(
-        Interlocked.Read(ref _evaluationCount),
+        EvaluationCount,
         Interlocked.Read(ref _cacheHitCount),
         _completedRounds,
         _stopwatch.Elapsed);
 
-    private IReadOnlyList<T> Map(int[] indices) => Array.AsReadOnly(Evaluator<T>.ToObjects(_items, indices));
+    private IReadOnlyList<T> Map(int[] indices) => PermutationMapper.ToObjects(_items, indices);
 }

@@ -1,7 +1,9 @@
 # TUtils.Common
 TUtils.Common.dll is a basic shared .NET-library for all projects based on the open TUtils-framework.
-TUtils.Common.EF6.dll contains some usefull tools with entity data framework 6
-TUtils.Common.MVC.dll contains some usefull extensions for ASP.NET MVC
+TUtils.Common.EF.dll contains utilities for Entity Framework Core.
+TUtils.Common.MVC.dll contains extensions for ASP.NET Core MVC.
+
+The projects target .NET 10. Install the .NET 10 SDK to build and test from source.
 
 ## History
 see [history](documentation/history.md)

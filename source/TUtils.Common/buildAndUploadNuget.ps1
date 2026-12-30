@@ -1,7 +1,7 @@
 <#  
 .SYNOPSIS
   Lokales Build & Pack (SourceLink bleibt), optional Push von .nupkg und .snupkg,
-  plus Warten auf Verfügbarkeit beider Artefakte (NuGet V3 / symbols.nuget.org).
+  plus Warten auf Verfügbarkeit des .nupkg (NuGet V3).
 
 .PARAMETER CsprojPath
   Pfad zur .csproj.
@@ -28,7 +28,7 @@
   Optionaler Versionssuffix (z. B. beta1).
 
 .PARAMETER WaitForAvailability
-  Warte nach Push auf Verfügbarkeit: .nupkg (Flat-Container) und .snupkg (symbols.nuget.org).
+  Warte nach Push auf Verfügbarkeit des .nupkg im Flat-Container.
 
 .PARAMETER AvailabilityTimeoutSeconds
   Max. Wartezeit (Default: 600).
@@ -95,6 +95,14 @@ $CsprojPath = Resolve-Csproj -InputPath $CsprojPath
 function Write-Header([string]$text) {
   Write-Host ""
   Write-Host "=== $text ===" -ForegroundColor Cyan
+}
+
+function Invoke-Dotnet([string]$Step, [string[]]$Arguments) {
+  $PSNativeCommandUseErrorActionPreference = $false
+  dotnet @Arguments
+  if ($LASTEXITCODE -ne 0) {
+    throw "$Step fehlgeschlagen (dotnet-Exitcode: $LASTEXITCODE)."
+  }
 }
 
 # Nuget-Id (just the name)
@@ -367,13 +375,12 @@ function Wait-ForNuGetPackage {
   while ([DateTimeOffset]::UtcNow -lt $deadline) {
     if (Test-PackageAvailableFlat -FlatBase $flatBase -PackageId $PackageId -PackageVersion $PackageVersion) {
       Write-Host ".nupkg ist verfügbar." -ForegroundColor Green
-      return $true
+      return
     }
     Start-Sleep -Seconds $PollSec
     Write-Host "." -NoNewLine
   }
-  Write-Warning ".nupkg nach $TimeoutSec s noch nicht sichtbar."
-  $false
+  throw "$PackageId $PackageVersion ist nach $TimeoutSec s noch nicht im Feed sichtbar."
 }
 
 
@@ -432,34 +439,21 @@ try {
 
   if ($ForceLocalBuild) {
     Write-Header "Modus: Lokaler Neubuild (ohne CI-Flag)"
-    dotnet restore $CsprojPath | Out-Null
-    $buildProps = @(
-      "-p:ContinuousIntegrationBuild=false",
-      "-p:EmbedUntrackedSources=true"
-    ) + $commonProps
-    Write-Host "dotnet build $CsprojPath -c $Configuration $($buildProps -join ' ')"
-    dotnet build $CsprojPath -c $Configuration @buildProps
-    $packArgs = @(
-      $CsprojPath, "-c", $Configuration, "-o", "out", "--no-build"
-    ) + $buildProps
-    Write-Host "dotnet pack $($packArgs -join ' ')"
-    dotnet pack @packArgs
   }
   else {
     Write-Header "Modus: Standard (lokal) – Neubuild ohne CI-Flag"
-    dotnet restore $CsprojPath | Out-Null
-    $buildProps = @(
-      "-p:ContinuousIntegrationBuild=false",
-      "-p:EmbedUntrackedSources=true"
-    ) + $commonProps
-    Write-Host "dotnet build $CsprojPath -c $Configuration $($buildProps -join ' ')"
-    dotnet build $CsprojPath -c $Configuration @buildProps
-    $packArgs = @(
-      $CsprojPath, "-c", $Configuration, "-o", "out", "--no-build"
-    ) + $buildProps
-    Write-Host "dotnet pack $($packArgs -join ' ')"
-    dotnet pack @packArgs
   }
+
+  Invoke-Dotnet -Step "Restore" -Arguments @("restore", $CsprojPath, "--verbosity", "quiet")
+  $buildProps = @(
+    "-p:ContinuousIntegrationBuild=false",
+    "-p:EmbedUntrackedSources=true"
+  ) + $commonProps
+  Write-Host "dotnet build $CsprojPath -c $Configuration $($buildProps -join ' ')"
+  Invoke-Dotnet -Step "Build" -Arguments (@("build", $CsprojPath, "-c", $Configuration) + $buildProps)
+  $packArgs = @("pack", $CsprojPath, "-c", $Configuration, "-o", "out", "--no-build") + $buildProps
+  Write-Host "dotnet $($packArgs -join ' ')"
+  Invoke-Dotnet -Step "Pack" -Arguments $packArgs
 
   Write-Header "Paket-Ermittlung"
   $pkg = Get-ChildItem -Path "$ProjectDir\out" -Filter "*.nupkg" -File |
@@ -469,53 +463,45 @@ try {
   if (-not $pkg) { throw "Kein .nupkg in 'out' gefunden." }
   Write-Host "Gefundenes .nupkg: $($pkg.FullName)"
   $meta = Get-NupkgMetadata -NupkgPath $pkg.FullName
-  $chosenVersion = $meta.Version
-  if ($AutoVersion -and $newVersion) {
-    if ($meta.Version -ne $newVersion.ToString()) { 
-        Write-Warning "Gepackte Version ($($meta.Version)) weicht von AutoVersion ($($newVersion)) ab." 
-        return
-    }
-    $chosenVersion = $newVersion.ToString()
+  if ($PackageId -and $meta.Id -ne $PackageId) {
+    throw "Gepackte Paket-ID ($($meta.Id)) stimmt nicht mit der erwarteten Paket-ID ($PackageId) überein."
+  }
+  if ($AutoVersion -and $meta.Version -ne $newVersion.ToString()) {
+    throw "Gepackte Version ($($meta.Version)) weicht von AutoVersion ($newVersion) ab."
   }
   Write-Host ("Metadaten → Id={0}, Version={1}" -f $meta.Id, $meta.Version)
 
   # evtl. vorhandenes .snupkg ermitteln
   $snupkg = $null
   if ($IncludeSymbols) {
-    $snupkg = Get-ChildItem -Path "$ProjectDir\out" -Filter "*.snupkg" -File |
-              Sort-Object LastWriteTime -Descending |
-              Select-Object -First 1
-    if (-not $snupkg) {
-      Write-Warning "IncludeSymbols war aktiv, aber kein .snupkg gefunden."
-    } else {
-      Write-Host "Gefundenes .snupkg: $($snupkg.FullName)"
+    $snupkg = [System.IO.Path]::ChangeExtension($pkg.FullName, ".snupkg")
+    if (-not (Test-Path -LiteralPath $snupkg -PathType Leaf)) {
+      throw "Das angeforderte Symbolpaket fehlt: $snupkg"
     }
+    Write-Host "Gefundenes .snupkg: $snupkg"
   }
 
   if ($Push) {
-    if (-not $ApiKey) {
-        # Interaktiv abfragen, falls nicht angegeben
-        $ApiKey = Read-Host -Prompt "Bitte gib den NuGet API Key ein"
-    }
     if (-not $PackageSource) { throw "Für -Push ist -PackageSource erforderlich (z. B. https://api.nuget.org/v3/index.json)." }
+    if (-not $ApiKey) {
+      $ApiKey = Read-Host -Prompt "Bitte gib den NuGet API Key ein" -MaskInput
+    }
+    if ([string]::IsNullOrWhiteSpace($ApiKey)) { throw "Für -Push ist ein NuGet API Key erforderlich." }
 
+    $pushOptions = @("--api-key", $ApiKey, "--source", $PackageSource, "--skip-duplicate")
     Write-Header "NuGet Push (.nupkg)"
-    $pushArgs = @($pkg.FullName, "--api-key", $ApiKey, "--source", $PackageSource, "--skip-duplicate")
-    Write-Host "dotnet nuget push $($pushArgs -join ' ')"
-    dotnet nuget push @pushArgs
-    Write-Host ".nupkg Upload abgeschlossen." -ForegroundColor Green
+    Invoke-Dotnet -Step "NuGet Push (.nupkg)" -Arguments (@("nuget", "push", $pkg.FullName, "--no-symbols") + $pushOptions)
+    Write-Host ".nupkg: NuGet-Push ohne Fehler beendet." -ForegroundColor Green
 
     if ($snupkg) {
       Write-Header "NuGet Push (.snupkg → Symbols)"
-      $pushSymArgs = @($snupkg.FullName, "--api-key", $ApiKey, "--source", $PackageSource, "--skip-duplicate")
-      Write-Host "dotnet nuget push $($pushSymArgs -join ' ')"
-      dotnet nuget push @pushSymArgs
-      Write-Host ".snupkg Upload abgeschlossen." -ForegroundColor Green
+      Invoke-Dotnet -Step "NuGet Push (.snupkg)" -Arguments (@("nuget", "push", $snupkg) + $pushOptions)
+      Write-Host ".snupkg: NuGet-Push ohne Fehler beendet." -ForegroundColor Green
     }
 
     if ($WaitForAvailability) {
       Write-Header "Warte auf Verfügbarkeit (.nupkg)"
-      $ok1 = Wait-ForNuGetPackage -ServiceIndexUrl $PackageSource `
+      Wait-ForNuGetPackage -ServiceIndexUrl $PackageSource `
                                   -PackageId $meta.Id `
                                   -PackageVersion $meta.Version `
                                   -TimeoutSec $AvailabilityTimeoutSeconds `

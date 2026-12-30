@@ -3,9 +3,9 @@ using TUtils.Common.Optimizer.Internal;
 namespace TUtils.Common.Optimizer;
 
 /// <summary>
-/// Searches a permutation of a set of objects that minimizes a black-box evaluation function.
-/// Each round evaluates a tree of batches (start permutation plus mutations, expanded up to
-/// <see cref="PermutationOptimizerOptions.Depth"/>); the global best becomes the start of the next round.
+/// Searches a permutation of a set of objects that minimizes a black-box evaluation function, using an
+/// iterated local search: descend to a local minimum by swapping adjacent objects, jump out of it, descend
+/// again and continue from the new minimum only if it is strictly better.
 /// The run continues until <see cref="Stop"/> is called or the cancellation token is triggered.
 /// </summary>
 /// <remarks>An instance executes exactly one run.</remarks>
@@ -14,14 +14,13 @@ public sealed class PermutationOptimizer<T>
 {
     private readonly PermutationOptimizerOptions _options;
     private readonly IEqualityComparer<T> _comparer;
-    private readonly TaskCompletionSource _stopSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly StopSignal _stopSignal = new();
     private int _started;
-    private volatile bool _stopRequested;
 
     /// <summary>Creates an optimizer.</summary>
     /// <param name="options">Configuration; validated immediately.</param>
     /// <param name="comparer">Comparer used to detect duplicate objects in x0; defaults to <see cref="EqualityComparer{T}.Default"/>.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="options"/> or its mutation strategy is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> or one of its strategies is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">An option is out of range.</exception>
     public PermutationOptimizer(PermutationOptimizerOptions options, IEqualityComparer<T>? comparer = null)
     {
@@ -35,24 +34,24 @@ public sealed class PermutationOptimizer<T>
     /// Requests a graceful stop: no new evaluations are started, running evaluations complete and
     /// <see cref="RunAsync"/> returns the best result. Thread-safe and idempotent; may be called before the run.
     /// </summary>
-    public void Stop()
-    {
-        _stopRequested = true;
-        _stopSignal.TrySetResult();
-    }
+    public void Stop() => _stopSignal.Request();
 
     /// <summary>Runs the optimization until <see cref="Stop"/> is called.</summary>
     /// <param name="x0">Start permutation; objects must be unique. The list is not modified.</param>
     /// <param name="evaluate">
     /// Deterministic evaluation function; smaller is better. Must be thread-safe if
     /// <see cref="PermutationOptimizerOptions.MaxDegreeOfParallelism"/> is greater than 1. NaN is treated as +infinity.
+    /// Called on thread pool threads.
     /// </param>
     /// <param name="progress">Optional receiver of progress snapshots. Reports are sent synchronously; keep handlers short.</param>
     /// <param name="cancellationToken">Hard cancellation; ends the run with <see cref="OperationCanceledException"/>.</param>
     /// <returns>The best permutation found and run statistics.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="x0"/> or <paramref name="evaluate"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="x0"/> contains duplicate objects.</exception>
-    /// <exception cref="InvalidOperationException">The instance was already run, or the mutation strategy returned an invalid permutation.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The instance was already run, the mutation strategy returned an invalid permutation, no jump strength
+    /// strategy was created or it returned a strength below 1.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was triggered.</exception>
     public async Task<OptimizationResult<T>> RunAsync(
         IReadOnlyList<T> x0,
@@ -68,71 +67,32 @@ public sealed class PermutationOptimizer<T>
             throw new InvalidOperationException("A PermutationOptimizer instance can only be run once.");
 
         int[] start = Enumerable.Range(0, items.Length).ToArray();
-        var state = new RunState<T>(items, start, progress);
-        var cache = new EvaluationCache(_options.CacheCapacity);
-        var evaluator = new Evaluator<T>(items, evaluate, cache, state);
-        var tree = new CandidateTreeEnumerator(_options.Mutation, _options.BatchSize, _options.Depth);
-        long searchSpaceSize = CountPermutations(items.Length);
-        bool canExhaust = searchSpaceSize <= _options.CacheCapacity;
+        var search = CreateSearch(items, start, evaluate, progress);
 
-        try
-        {
-            // x0 is always evaluated so that a result exists even if Stop() was called before the run.
-            await evaluator.EvaluateAsync(start, cancellationToken).ConfigureAwait(false);
-
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (_stopRequested)
-                    break;
-
-                if (canExhaust && cache.Count >= searchSpaceSize)
-                {
-                    state.Report(ProgressReason.SearchSpaceExhausted);
-                    await _stopSignal.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    break;
-                }
-
-                bool completed = await RunRoundAsync(tree, state.BestIndices, evaluator, cancellationToken)
-                    .ConfigureAwait(false);
-                if (completed)
-                    state.CompleteRound();
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            state.Report(ProgressReason.Stopped);
-            return state.CreateResult();
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            state.Report(ProgressReason.Cancelled);
-            throw;
-        }
+        // Without Task.Run a synchronous evaluation function would block the caller, who could then never call Stop().
+        // The token is not passed to Task.Run because the search itself has to report the cancellation.
+        return await Task.Run(() => search.RunAsync(start, cancellationToken), CancellationToken.None)
+            .ConfigureAwait(false);
     }
 
-    private async Task<bool> RunRoundAsync(
-        CandidateTreeEnumerator tree,
+    private IteratedLocalSearch<T> CreateSearch(
+        T[] items,
         int[] start,
-        Evaluator<T> evaluator,
-        CancellationToken cancellationToken)
+        Func<IReadOnlyList<T>, CancellationToken, Task<double>> evaluate,
+        IProgress<OptimizationProgress<T>>? progress)
     {
-        bool truncated = false;
-        var candidates = tree.EnumerateRound(start).TakeWhile(_ =>
-        {
-            if (!_stopRequested)
-                return true;
-            truncated = true;
-            return false;
-        });
+        IJumpStrengthStrategy? jumpStrength = _options.CreateJumpStrength(items.Length);
+        if (jumpStrength is null)
+            throw new InvalidOperationException(
+                $"{nameof(PermutationOptimizerOptions.CreateJumpStrength)} returned null.");
 
-        var parallelOptions = new ParallelOptions
-        {
-            MaxDegreeOfParallelism = _options.MaxDegreeOfParallelism,
-            CancellationToken = cancellationToken,
-        };
-
-        await Parallel.ForEachAsync(candidates, parallelOptions, evaluator.EvaluateAsync).ConfigureAwait(false);
-        return !truncated;
+        var state = new RunState<T>(items, start, progress);
+        var cache = new EvaluationCache(_options.CacheCapacity);
+        var evaluator = new Evaluator<T>(
+            items, evaluate, _options.MaxDegreeOfParallelism, cache, state, _stopSignal);
+        var descent = new LocalDescent<T>(evaluator, _stopSignal);
+        return new IteratedLocalSearch<T>(
+            evaluator, descent, _options.JumpMutation, jumpStrength, state, _stopSignal);
     }
 
     private void EnsureUnique(T[] items)
@@ -143,18 +103,5 @@ public sealed class PermutationOptimizer<T>
             if (!seen.Add(item))
                 throw new ArgumentException("x0 contains duplicate objects.", "x0");
         }
-    }
-
-    private static long CountPermutations(int count)
-    {
-        long result = 1;
-        for (int i = 2; i <= count; i++)
-        {
-            if (result > long.MaxValue / i)
-                return long.MaxValue;
-            result *= i;
-        }
-
-        return result;
     }
 }

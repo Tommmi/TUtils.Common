@@ -6,7 +6,7 @@ public enum ProgressReason
     /// <summary>A new global best permutation was found.</summary>
     NewBest,
 
-    /// <summary>A round (all levels 0..R) has been completed.</summary>
+    /// <summary>A round has been completed: the first descent from x0, or a jump with its descent.</summary>
     RoundCompleted,
 
     /// <summary>The run was stopped via <see cref="PermutationOptimizer{T}.Stop"/>.</summary>
@@ -21,7 +21,7 @@ public enum ProgressReason
 
 /// <summary>Statistics of a run.</summary>
 /// <param name="EvaluationCount">Number of calls of the evaluation function.</param>
-/// <param name="CacheHitCount">Number of candidates answered from the cache (including in-flight evaluations).</param>
+/// <param name="CacheHitCount">Number of candidates answered from the cache.</param>
 /// <param name="CompletedRounds">Number of completed rounds.</param>
 /// <param name="Elapsed">Time since the run was started.</param>
 public sealed record OptimizationStatistics(
