@@ -30,7 +30,7 @@ described here.
 | `TThreadStorage<T>` | Thread-bound object storage |
 | `IndexedTable<T1, T2>` and higher arities | Collections indexed by multiple keys |
 | `ICertificateProvider`, `CertificateProvider` | RSA certificate loading from files, Base64, or the Windows certificate store |
-| `ISymmetricCryptProvider`, `SymmetricCryptProvider` | AES encryption for text and binary data |
+| `ISymmetricCryptProvider`, `AesGcmCryptProvider` | Authenticated AES-256-GCM encryption for text and binary data |
 | `IUniqueTimeStampCreator`, `UniqueTimeStampCreator` | Thread-safe unique timestamp generation |
 | `ISystemTimeProvider`, `SystemTimeProvider` | System time abstraction for testing |
 | `IDebouncer`, `Debouncer` | Signal debouncing |
@@ -41,10 +41,10 @@ described here.
 
 ## State machine source generator
 
-This example tracks a connector with two states: `Disconnected` and `Connected`. The
-`Connect` and `Disconnect` signals switch between them; a signal that requests the current
-state is explicitly ignored. Signals are dispatched directly, without a message bus or
-any network I/O.
+This example tracks a connector through `Disconnected`, `Connecting`, and `Connected`.
+`Connect` enters `Connecting`, where a lifecycle hook simulates asynchronous connection
+setup. `Disconnect` returns the connector to `Disconnected`. The example uses only
+`TUtils2.Common`, with no message bus or network I/O.
 
 Visual Studio and `dotnet build` load the generator from the package; no separate analyzer
 reference is needed.
@@ -58,30 +58,43 @@ using TUtils.Common.StateMachine;
 
 [GenerateStateMachine(
     Signals = new[] { "Connect", "Disconnect" },
-    States = new[] { "Disconnected", "Connected" },
+    States = new[] { "Disconnected", "Connecting", "Connected" },
     InitialState = "Disconnected")]
 public sealed partial class ConnectorStateMachine { }
 ```
 
 Use a top-level partial class named `XXXStateMachine`. Here `XXX` is `Connector`, so the
 generator creates `IConnectorSignalExecuter`, `ConnectorSignalConnect`,
-`ConnectorSignalDisconnect`, `ConnectorStateDisconnected`, `ConnectorStateConnected`,
-`ConnectorSignalBase`, `ConnectorStateBase`, and `ConnectorContext`. `InitialState` must
-name one of the listed states. Build errors about missing signal handlers are expected
-until the next step.
+`ConnectorSignalDisconnect`, `ConnectorStateDisconnected`, `ConnectorStateConnecting`,
+`ConnectorStateConnected`, `ConnectorSignalBase`, `ConnectorStateBase`, and `ConnectorContext`.
+`InitialState` must name one of the listed states. Build errors about missing signal handlers
+are expected until the next step.
 
 ### 2. Implement the behavior of each state
 
 The generator declares the state classes without implementing the signal handlers. Add the
-handwritten parts in `ConnectorStates.cs`, in the same namespace as the machine:
+handwritten states and context in `ConnectorStates.cs`, in the same namespace as the machine:
 
 ```csharp
+using System;
 using System.Threading.Tasks;
 
 public sealed partial class ConnectorStateDisconnected
 {
-    public override Task OnSignalConnect(ConnectorSignalConnect signal) => Switch2State(Context.Connected);
+    public override Task OnSignalConnect(ConnectorSignalConnect signal) => Switch2State(Context.Connecting);
     public override Task OnSignalDisconnect(ConnectorSignalDisconnect signal) => Task.CompletedTask;
+}
+
+public sealed partial class ConnectorStateConnecting
+{
+    public override async Task OnEntered()
+    {
+        await Context.ConnectAsync();
+        await Switch2State(Context.Connected);
+    }
+
+    public override Task OnSignalConnect(ConnectorSignalConnect signal) => Task.CompletedTask;
+    public override Task OnSignalDisconnect(ConnectorSignalDisconnect signal) => Switch2State(Context.Disconnected);
 }
 
 public sealed partial class ConnectorStateConnected
@@ -89,22 +102,39 @@ public sealed partial class ConnectorStateConnected
     public override Task OnSignalConnect(ConnectorSignalConnect signal) => Task.CompletedTask;
     public override Task OnSignalDisconnect(ConnectorSignalDisconnect signal) => Switch2State(Context.Disconnected);
 }
+
+public partial class ConnectorContext(Func<Task> connect)
+{
+    public Task ConnectAsync() => connect();
+}
 ```
 
-You do not write state constructors or repeat their base types. `Context.Connected` and
-`Context.Disconnected` are the generated state instances. Each concrete state must override
+You do not write state constructors or repeat their base types. The generated context
+holds `Disconnected`, `Connecting`, and `Connected`. Each concrete state must override
 **every** signal handler, including signals that it ignores. For example, remove
 `ConnectorStateDisconnected.OnSignalDisconnect` and the compiler reports `CS0534`.
 Returning `Task.CompletedTask` explicitly ignores the signal.
 
+`OnEntered()` and `OnLeaving()` are optional lifecycle overrides inherited from the
+framework, not signals to list in the attribute. The machine awaits `OnEntered()` after
+a state becomes current, including at initialization, and `OnLeaving()` before switching
+away from a state. Use them for setup and cleanup. Here `Connecting.OnEntered()` awaits
+the setup provided by the context and transitions to `Connected` on success.
+
 ### 3. Create the machine and trigger signals
 
-This example uses top-level statements to create the machine and send two signals:
+This example uses top-level statements to simulate a successful connection:
 
 ```csharp
 using System;
+using System.Threading.Tasks;
 
-var connector = await ConnectorStateMachine.CreateAsync(new ConnectorContext());
+var context = new ConnectorContext(async () =>
+{
+    Console.WriteLine("Connecting");
+    await Task.Delay(100);
+});
+var connector = await ConnectorStateMachine.CreateAsync(context);
 Console.WriteLine(connector.CurrentState.StateName);
 
 await connector.Trigger(new ConnectorSignalConnect());
@@ -114,18 +144,18 @@ await connector.Trigger(new ConnectorSignalDisconnect());
 Console.WriteLine(connector.CurrentState.StateName);
 ```
 
-`CreateAsync` populates the context and enters the initial state. `Trigger` dispatches the
-signal to the current state and awaits its handler, including the `Switch2State` call.
+`CreateAsync` populates the context and enters `Disconnected`. The awaited `Connect` signal
+does not complete until `Connecting.OnEntered()` has finished and entered `Connected`.
 The example prints:
 
 ```text
 Disconnected
+Connecting
 Connected
 Disconnected
 ```
 
-Give each machine its own context instance. If states need services or configuration, add
-those in a handwritten `partial class ConnectorContext`.
+Give each machine its own context instance.
 
 ## Logging with extension methods
 
@@ -164,26 +194,42 @@ when you need to preserve the task's result or status.
 
 ### Symmetric encryption (AES)
 
-`SymmetricCryptProvider` encrypts text or binary data with a shared key using AES-CBC with
-PKCS#7 padding. The ciphertext is returned with its IV but no authentication tag. Prefer
-authenticated encryption such as `AesGcm` for new applications.
+Use `AesGcmCryptProvider` for new applications. It encrypts and authenticates data with a
+shared 256-bit key. Decryption fails if the nonce, ciphertext, or authentication tag
+was changed, or if the receiver uses a different key.
 
 ```csharp
 using System;
+using System.Text.Json;
 using TUtils.Common.Security.Symmetric;
-using TUtils.Common.Security.Symmetric.AesCryptoServiceProvider;
+using TUtils.Common.Security.Symmetric.AesGcmCryptoServiceProvider;
 using TUtils.Common.Security.Symmetric.Common;
 
-ISymmetricCryptProvider provider = new SymmetricCryptProvider();
-using var encryptor = provider.Create();
-var encrypted = encryptor.Encrypt(new PlainText("My secret text"));
+ISymmetricCryptProvider provider = new AesGcmCryptProvider();
+using var sender = provider.Create();
+var sharedSecret = sender.Secret;
+string transport = JsonSerializer.Serialize(sender.Encrypt(new PlainText("My secret text")));
 
-using var decryptor = provider.Create(encryptor.Secret);
-Console.WriteLine(decryptor.Decrypt(encrypted).Text); // My secret text
+using var receiver = provider.Create(sharedSecret);
+var packet = JsonSerializer.Deserialize<EncryptedText>(transport)
+    ?? throw new JsonException("Missing encrypted payload.");
+Console.WriteLine(receiver.Decrypt(packet).Text); // My secret text
 ```
 
-For binary data, pass a `PlainData` to `Encrypt` and retain the returned `EncryptedData`
-with its IV. Keep the shared key separate from the ciphertext.
+Distribute the shared key separately over a trusted channel; never include it in the
+transport payload. `Create()` generates it securely. To import a key, pass a
+`SymmetricSecret` containing 32 random bytes, not a password.
+
+Send both payload fields: `IV` holds the 12-byte random nonce, and `Data` holds the
+ciphertext followed by the 16-byte tag. `ToBase64String()` includes only `Data`, so it is
+not a complete payload. For binary input, use `PlainData` and transport the resulting
+`EncryptedData` the same way. With random nonces, rotate each key before it reaches
+2^32 encryptions total across all senders. GCM authenticates the payload, but it does
+not prevent replay or authenticate external metadata.
+
+The existing `SymmetricCryptProvider` still uses unauthenticated AES-CBC for
+compatibility. To migrate existing data, decrypt it separately with the legacy provider
+and re-encrypt it with a new GCM key. The GCM provider never falls back to CBC.
 
 ### Asymmetric encryption (RSA) and certificates
 
