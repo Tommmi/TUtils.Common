@@ -5,8 +5,11 @@
     <RootNamespace>TUtils.Common</RootNamespace>
     <AssemblyName>TUtils.Common</AssemblyName>
     <PackageId>TUtils2.Common</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <Nullable>disable</Nullable>
+    <_StateMachineGeneratorProject>..\TUtils.Common.StateMachine.Generator\TUtils.Common.StateMachine.Generator.csproj</_StateMachineGeneratorProject>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackStateMachineGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
@@ -20,9 +23,11 @@
   <ItemGroup>
     <PackageReference Include="log4net" Version="3.6.0" />
     <PackageReference Include="System.Data.SqlClient" Version="4.9.1" />
+    <ProjectReference Include="$(_StateMachineGeneratorProject)" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="Common\TemplateFileManager.CS.ttinclude" />
     <None Include="Common\THelper.ttinclude" />
     <None Include="postbuild.bat" />
@@ -38,5 +43,14 @@
   <ItemGroup>
     <Service Include="{508349B6-6B84-4DF5-91F0-309BEEBAD82D}" />
   </ItemGroup>
+
+  <Target Name="PackStateMachineGenerator">
+    <MSBuild Projects="$(_StateMachineGeneratorProject)" Targets="GetTargetPath" RemoveProperties="TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_StateMachineGeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_StateMachineGeneratorAssembly)" PackagePath="analyzers/dotnet/cs/" />
+    </ItemGroup>
+  </Target>
 
 </Project>

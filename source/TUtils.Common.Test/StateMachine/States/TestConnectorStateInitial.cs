@@ -4,7 +4,7 @@ using TUtils.Common.Test.StateMachine.Signals;
 
 namespace TUtils.Common.Test.StateMachine.States
 {
-    public class TestConnectorStateInitial : TestConnectorState
+    public class TestConnectorStateInitial : TestConnectorStateBase
 	{
         /// <inheritdoc />
         public TestConnectorStateInitial(TestConnectorContext context, TestConnectorStateMachine stateMachine)

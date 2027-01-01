@@ -24,6 +24,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TUtils.Common.Optimizer", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TUtils.Common.Optimizer.Test", "TUtils.Common.Optimizer.Test\TUtils.Common.Optimizer.Test.csproj", "{196D3411-9CD2-425C-BAC4-797B49A78A39}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TUtils.Common.StateMachine.Generator", "TUtils.Common.StateMachine.Generator\TUtils.Common.StateMachine.Generator.csproj", "{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -94,6 +96,18 @@ Global
 		{196D3411-9CD2-425C-BAC4-797B49A78A39}.Release|x64.Build.0 = Release|Any CPU
 		{196D3411-9CD2-425C-BAC4-797B49A78A39}.Release|x86.ActiveCfg = Release|Any CPU
 		{196D3411-9CD2-425C-BAC4-797B49A78A39}.Release|x86.Build.0 = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|x64.Build.0 = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Debug|x86.Build.0 = Debug|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|x64.ActiveCfg = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|x64.Build.0 = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|x86.ActiveCfg = Release|Any CPU
+		{96DEEB48-ABC3-4502-9DF6-966AFC2FEAFF}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

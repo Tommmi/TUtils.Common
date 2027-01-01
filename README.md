@@ -1,20 +1,29 @@
 # TUtils.Common
-TUtils.Common.dll is a basic shared .NET-library for all projects based on the open TUtils-framework.
-TUtils.Common.EF.dll contains utilities for Entity Framework Core.
-TUtils.Common.MVC.dll contains extensions for ASP.NET Core MVC.
+`TUtils2.Common` provides the core `TUtils.Common` library, including logging, asynchronous
+utilities, and state machines. The repository also contains `TUtils.Common.EF` for Entity
+Framework Core, `TUtils.Common.MVC` for ASP.NET Core MVC, and the independently packaged
+[permutation optimizer](source/TUtils.Common.Optimizer/README.md) (`TUtils2.Common.Optimizer`).
 
-The projects target .NET 10. Install the .NET 10 SDK to build and test from source.
+The libraries target .NET 10. The state machine generator targets .NET Standard 2.0 so it can
+run inside the compiler. Use the .NET 10 SDK selected by `global.json` to build from source.
+From the repository root:
+
+```powershell
+dotnet test .\source\TUtils3.sln
+```
+
+`TUtils.Common.EF` is not part of `TUtils3.sln`; build its project directly if needed.
 
 ## History
-see [history](documentation/history.md)
+See the [project history](documentation/history.md).
 
 ## Contents
 
 ### TUtils.Common.dll
 
 #### Requirements
-NuGet packages: 
-	- log4net
+In a .NET 10 project, install the core library with `dotnet add package TUtils2.Common`.
+NuGet restores its dependencies (`log4net` and `System.Data.SqlClient`) automatically.
 
 #### Classes and Interfaces
 
@@ -23,8 +32,8 @@ NuGet packages:
 | **Logging Framework** |  |
 | ILogWriter     | System interface for pluggable log writers |
 | Log4NetWriter       | Log4Net implementation of ILogWriter |
-| LogConsoleWriter | Console implementation of ILogWriter for debug output |
-| LoggerExtension | this.Log().Log... Syntax |
+| LogConsoleWriter | Console implementation of ILogWriter, with optional debug output |
+| LoggerExtension | `Log()` and logging initialization extensions |
 | **File System & Path Utilities** |  |
 | TFilePath     | File path manipulation with parsing into components and static helper methods for file operations |
 | CommandLineArgs       | Command line argument parsing with type-safe definitions and automatic USAGE text generation |
@@ -43,235 +52,216 @@ NuGet packages:
 | ISystemTimeProvider, SystemTimeProvider | System time abstraction (useful for testing with mocks) |
 | IDebouncer, Debouncer | Signal debouncing - prevents rapid repeated signal handling |
 | IDIContainer | Technology-independent dependency injection container abstraction |
-| ILazy, Lazy | Lazy loading abstraction with DI container integration |
+| `ILazy<T>`, `Lazy<T>` | Lazy loading abstraction with DI container integration |
 | ITransactionService | Transaction management abstraction |
 | AssemblyLib | Utility library for searching and manipulating assemblies |
 
+## State machine source generator
+
+This example tracks a connector with two states: `Disconnected` and `Connected`. The
+`Connect` and `Disconnect` signals switch between them; a signal that requests the current
+state is explicitly ignored. The example uses only `TUtils2.Common`: it dispatches signals
+directly, without a message bus or any network I/O.
+
+### 1. Declare the states and signals
+
+Add `ConnectorStateMachine.cs` to the console app:
+
+```csharp
+using TUtils.Common.StateMachine;
+
+[GenerateStateMachine(
+    Signals = new[] { "Connect", "Disconnect" },
+    States = new[] { "Disconnected", "Connected" },
+    InitialState = "Disconnected")]
+public sealed partial class ConnectorStateMachine { }
+```
+
+Use a top-level partial class named `XXXStateMachine`. Here `XXX` is `Connector`, so the
+generator creates `IConnectorSignalExecuter`, `ConnectorSignalConnect`,
+`ConnectorSignalDisconnect`, `ConnectorStateDisconnected`, `ConnectorStateConnected`,
+`ConnectorSignalBase`, `ConnectorStateBase`, and `ConnectorContext`. `InitialState` must
+name one of the listed states. Build errors about missing signal handlers are expected
+until the next step.
+
+### 2. Implement the behavior of each state
+
+The generator declares the state classes without implementing the signal handlers. Add the
+handwritten parts in `ConnectorStates.cs`, in the same namespace as the machine:
+
+```csharp
+using System.Threading.Tasks;
+
+public sealed partial class ConnectorStateDisconnected
+{
+    public override Task OnSignalConnect(ConnectorSignalConnect signal) => Switch2State(Context.Connected);
+    public override Task OnSignalDisconnect(ConnectorSignalDisconnect signal) => Task.CompletedTask;
+}
+
+public sealed partial class ConnectorStateConnected
+{
+    public override Task OnSignalConnect(ConnectorSignalConnect signal) => Task.CompletedTask;
+    public override Task OnSignalDisconnect(ConnectorSignalDisconnect signal) => Switch2State(Context.Disconnected);
+}
+```
+
+You do not write state constructors or repeat their base types. `Context.Connected` and
+`Context.Disconnected` are the generated state instances. Each concrete state must override
+**every** signal handler, including signals that it ignores. For example, remove
+`ConnectorStateDisconnected.OnSignalDisconnect` and the compiler reports `CS0534`.
+Returning `Task.CompletedTask` explicitly ignores the signal.
+
+### 3. Create the machine and trigger signals
+
+Replace `Program.cs`:
+
+```csharp
+using System;
+
+var connector = await ConnectorStateMachine.CreateAsync(new ConnectorContext());
+Console.WriteLine(connector.CurrentState.StateName);
+
+await connector.Trigger(new ConnectorSignalConnect());
+Console.WriteLine(connector.CurrentState.StateName);
+
+await connector.Trigger(new ConnectorSignalDisconnect());
+Console.WriteLine(connector.CurrentState.StateName);
+```
+
+`CreateAsync` populates the context and enters the initial state. `Trigger` dispatches the
+signal to the current state and awaits its handler, including the `Switch2State` call.
+
+Give each machine its own context instance. If states need services or configuration, add
+those in a handwritten `partial class ConnectorContext`. The
+[generated TestConnector example](source/TUtils.Common.Test/StateMachine/Generated/GeneratedTestConnector.cs)
+shows a custom context and an asynchronous `OnEntered` override.
+
 ## Logging with Extension Methods
 
-The TUtils.Common library provides a modern, flexible logging framework through extension methods that integrate seamlessly with any object and support task-based context propagation.
-
-### Core Logging Extension Methods
-
-The `LoggerExtension` class provides extension methods that enable a convenient `this.Log()` syntax for logging from any object:
+Initialize logging before calling `Log()`. The first initialization selects the backend.
+Use `LogInfo`, `LogWarn`, and `LogError` for informational messages, warnings, and errors.
+Set context values before starting child tasks to include the values in their log entries:
 
 ```csharp
+using System.Threading.Tasks;
 using TUtils.Common.Logging;
+using TUtils.Common.Logging.Common;
 
-// Basic logging from any object
-this.Log().LogInfo(map: () => new { message = "Hello World", userId = 123 });
-this.Log().LogError(e: exception);
-this.Log().LogWarning(message: "Warning message");
+var component = new object();
+component.InitializeConsoleLogging(LogSeverityEnum.INFO);
 
-// Set context values that persist across tasks
-this.Log().SetLoggingValue(valueName: "userId", value: "12345");
-this.Log().SetLoggingValue(valueName: "requestId", value: Guid.NewGuid().ToString());
-```
+var logger = component.Log();
+logger.SetLoggingValue("sessionId", "abc123");
+logger.LogInfo(map: () => new { message = "Started" });
+logger.LogWarn(map: () => new { message = "Check the input" });
 
-### Initialization Options
-
-Before using the logging extensions, you must initialize the logging framework with one of these methods:
-
-**Console Logging:**
-```csharp
-// Initialize console logging with minimum severity level
-this.InitializeConsoleLogging(minLogSeverityEnum: LogSeverityEnum.INFO);
-```
-
-**Log4Net Integration:**
-```csharp
-// Initialize Log4Net integration (requires log4net.config)
-this.InitializeLog4NetLogging();
-```
-
-### Task-Based Context Propagation
-
-A key feature of the logging extensions is automatic context propagation across task boundaries:
-
-```csharp
-// Set context values in main thread
-this.InitializeConsoleLogging(minLogSeverityEnum: LogSeverityEnum.INFO);
-this.Log().SetLoggingValue(valueName: "sessionId", value: "abc123");
-
-// Context automatically propagates to background tasks
-await Task.Run(() => 
+await Task.Run(() =>
 {
-    // The sessionId context value is still available here
-    this.Log().LogInfo(map: () => new { message = "Background task executed" });
+    component.Log().LogInfo(map: () => new { message = "Background task executed" });
 });
 ```
 
-### Task Exception Logging
+For log4net, configure it for the application and call `InitializeLog4NetLogging()` instead.
+To log an exception, use `logger.LogError(e: exception)`.
 
-The framework includes specialized extension methods for Task exception handling:
-
-```csharp
-using System.Threading.Tasks; // TaskExtension namespace
-
-// Automatically log exceptions from tasks without catching them
-await SomeAsyncOperation().LogExceptions();
-await SomeAsyncOperationWithResult<string>().LogExceptions();
-```
-
-These methods log exceptions when tasks fail but still allow the exceptions to propagate, providing visibility into async operation failures without affecting error handling flow.
-
-### Key Features
-
-- **Universal Logging:** Any object can call `this.Log()` to get a logger instance
-- **Context Propagation:** Logging context values automatically flow across task boundaries using `TaskStorage<ICallerContext>`
-- **Structured Logging:** Support for structured data through lambda expressions `map: () => new { ... }`
-- **Multiple Backends:** Console and Log4Net implementations available
-- **Thread-Safe:** Built-in synchronization for context management and logger initialization
-- **Exception Handling:** Specialized extension methods for async operation exception logging
+`LogExceptions()` is not a transparent replacement for `await`: its fault-only continuation
+is canceled when the original task succeeds, so the returned task is canceled rather than
+returning the successful result. Use ordinary `await` (and log in a `catch` if needed)
+when you need to preserve the task's result or status.
 
 ## Cryptographic Utilities
 
-The TUtils.Common library provides comprehensive cryptographic functionality for both symmetric and asymmetric encryption.
-
 ### Symmetric Encryption (AES)
 
-**Interface:** `ISymmetricCryptProvider` and `ISymmetricCrypt`  
-**Implementation:** `SymmetricCryptProvider`
-
-Symmetric encryption uses the AES algorithm and enables encryption and decryption of text and binary data with a shared key.
-
-#### Usage:
+`SymmetricCryptProvider` encrypts text or binary data with a shared key using AES-CBC with
+PKCS#7 padding. The ciphertext is returned with its IV but no authentication tag. Prefer
+authenticated encryption such as `AesGcm` for new applications.
 
 ```csharp
+using System;
 using TUtils.Common.Security.Symmetric;
 using TUtils.Common.Security.Symmetric.AesCryptoServiceProvider;
 using TUtils.Common.Security.Symmetric.Common;
 
-// Create provider
-var symmetricCryptProvider = new SymmetricCryptProvider() as ISymmetricCryptProvider;
+ISymmetricCryptProvider provider = new SymmetricCryptProvider();
+using var encryptor = provider.Create();
+var encrypted = encryptor.Encrypt(new PlainText("My secret text"));
 
-// Encryption with automatically generated key
-ISymmetricSecret secret = null;
-EncryptedText encryptedText = null;
-string plainText = "My secret text";
-
-using (var symmetricCrypt = symmetricCryptProvider.Create())
-{
-    secret = symmetricCrypt.Secret;  // Store key for later use
-    encryptedText = symmetricCrypt.Encrypt(new PlainText(plainText));
-}
-
-// Decryption with existing key
-using (var symmetricCrypt = symmetricCryptProvider.Create(secret))
-{
-    var decryptedText = symmetricCrypt.Decrypt(encryptedText);
-    Console.WriteLine(decryptedText.Text); // "My secret text"
-}
-
-// Encrypt binary data
-byte[] plainBytes = System.Text.Encoding.UTF8.GetBytes("Binary data");
-using (var symmetricCrypt = symmetricCryptProvider.Create(secret))
-{
-    var encryptedData = symmetricCrypt.Encrypt(new PlainData(plainBytes));
-    var decryptedData = symmetricCrypt.Decrypt(encryptedData);
-    // decryptedData.Data contains the original bytes
-}
+using var decryptor = provider.Create(encryptor.Secret);
+Console.WriteLine(decryptor.Decrypt(encrypted).Text); // My secret text
 ```
+
+For binary data, pass a `PlainData` to `Encrypt` and retain the returned `EncryptedData`
+with its IV. Keep the shared key separate from the ciphertext.
 
 ### Asymmetric Encryption (RSA) and Certificates
 
-**Interface:** `ICertificateProvider`, `IPublicCertificate`, `IPrivateCertificate`  
-**Implementation:** `CertificateProvider`
+Use an RSA public key to encrypt and verify signatures, and the matching private key to
+decrypt and sign. Encryption uses OAEP with SHA-256; signatures use SHA-256 with PSS.
+RSA can encrypt only short payloads; use authenticated symmetric encryption for bulk data.
 
-Asymmetric encryption uses RSA certificates for encryption, decryption, and digital signatures.
-
-#### Usage:
+This example creates a temporary self-signed certificate so no files or certificate store
+are needed:
 
 ```csharp
-using TUtils.Common.Security.Asymmetric;
-using TUtils.Common.Security.Asymmetric.RSACryptoServiceProvider;
+using System;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using TUtils.Common.Security.Asymmetric.Common;
+using TUtils.Common.Security.Asymmetric.RSACryptoServiceProvider;
 
-var certificateProvider = new CertificateProvider() as ICertificateProvider;
+using var rsa = RSA.Create(2048);
+var request = new CertificateRequest("CN=TUtils Example", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+var now = DateTimeOffset.UtcNow;
+using IPrivateCertificate privateCert = new PrivateCertificate(request.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(1)));
+using var publicCert = privateCert.ToPublicCertificate();
 
-// Load certificate from file
-using (var publicCert = certificateProvider.GetPublicCertificateByFilePath(@"C:\cert\public.cer", "password"))
-using (var privateCert = certificateProvider.GetPrivateCertificateByFilePath(@"C:\cert\private.pfx", "password"))
-{
-    // Encrypt text with public key
-    string plainText = "Secret text";
-    string encryptedBase64 = publicCert.Encrypt(plainText);
-    
-    // Decrypt text with private key
-    string decrypted = privateCert.Decrypt(encryptedBase64);
-    
-    // Create digital signature
-    string signature = privateCert.SignBase64(plainText);
-    
-    // Verify signature
-    bool isValid = publicCert.Verify(plainText, signature);
-}
-
-// Certificate from Windows certificate store
-using (var publicCert = certificateProvider.GetPublicCertificateFromWindowsStorage("MyCertificate"))
-using (var privateCert = certificateProvider.GetPrivateCertificateFromWindowsStorage("MyCertificate"))
-{
-    // Usage analogous to file-based certificates
-}
-
-// Certificate from Base64 string
-var publicCertBase64 = certificateProvider.CreatePublicCertificateDefinitionByString("MIIC7jCCA...");
-var privateCertBase64 = certificateProvider.CreatePrivateCertificateDefinitionByString("MIIJuQIBA...");
-
-using (var publicCert = publicCertBase64.GetPublicCertificate("password"))
-using (var privateCert = privateCertBase64.GetPrivateCertificate())
-{
-    // Normal encryption/decryption and signature operations
-}
+const string message = "Secret text";
+var ciphertext = publicCert.Encrypt(message);
+Console.WriteLine(privateCert.Decrypt(ciphertext)); // Secret text
+var signature = privateCert.SignBase64(message);
+Console.WriteLine(publicCert.Verify(message, signature)); // True
 ```
 
-#### Important Notes:
-
-1. **Memory Management:** All certificate objects implement `IDisposable` and must be disposed using `using` or manually
-2. **Key Compatibility:** Public and private keys must belong together as a pair
-3. **Data Sizes:** RSA can only encrypt limited amounts of data (depending on key size)
-4. **Security:** Private keys should be password-protected and stored securely
-5. **Performance:** For large amounts of data, symmetric encryption should be used
-
-#### Typical Use Cases:
-
-- **Symmetric Encryption:** Large amounts of data, file encryption, session keys
-- **Asymmetric Encryption:** Key exchange, small sensitive data, digital signatures
-- **Hybrid Approach:** RSA for key exchange, AES for data encryption
-|        |             |
+`Verify` checks the signature, not whether the certificate is trusted. For an existing PFX
+file, use `X509CertificateLoader.LoadPkcs12FromFile` and wrap the result in
+`PrivateCertificate`. `CertificateProvider.GetPrivateCertificateByFilePath` instead looks
+for the matching private key in the local-machine Windows certificate store.
 
 ## Extensions
 
+Most extensions are in `TUtils.Common.Extensions`. Task extensions are in
+`System.Threading.Tasks`.
+
 | Extended Type | Extension Method | Description |
 | ------------- | ---------------- | ----------- |
-| **String Extensions** | | **Most commonly used string utilities** |
-| string | IsNullOrEmpty() | Checks if string is null or empty |
-| string | IsEmpty() | Checks if string is empty (not null) |
-| string | EqualsIgnoreCase(string) | Case-insensitive string comparison |
-| string | ContainsIgnoreCase(string) | Case-insensitive substring search |
+| **String Extensions** | | |
+| string | IsNullOrEmpty(), IsEmpty() | Checks if the string is null or empty |
+| string | EqualsIgnoreCase(string) | Compares strings after lowercasing with the current culture; not null-safe |
+| string | ContainsIgnoreCase(string) | Searches after lowercasing with the current culture |
 | string | ToInt(int defaultValue) | Safe string to integer conversion with fallback |
 | string | Left(int count), Right(int count) | Extract substring from start/end |
 | string | RemoveLeft(int), RemoveRight(int) | Remove characters from start/end |
 | string | RemoveWhitespaces() | Remove all spaces and tabs |
 | string | Combine(string path2) | Path.Combine wrapper for file paths |
-| string | ToHex() | Convert numeric values to hex strings |
 | string | FromHexStringToByteArray() | Convert hex string to byte array |
 | string | FromAsciiStringToByteArray() | Convert ASCII string to byte array |
 | string | ToUTF8CodedByteArray() | Convert string to UTF8 byte array |
 | string | ToByteArrayFromBase64String() | Convert Base64 string to byte array |
-| string | DeserializeByTUtils\<T\>() | JSON serialization/deserialization |
+| string | DeserializeByTUtils\<T\>() | Deserialize JSON to `T` |
 | **Collection Extensions** | | **Array and collection utilities** |
 | T[] | Append(params T[] items) | Concatenate arrays |
 | IEnumerable\<T\> | IsNullOrEmpty(), IsNotNullOrEmpty() | Collection null/empty validation |
 | IEnumerable\<T\> | ForEach(Action\<T\>) | Functional iteration over collections |
-| IEnumerable\<T\> | AreEquals(IEnumerable\<T\>) | Deep equality comparison for collections |
+| IEnumerable\<T\> | AreEquals(IEnumerable\<T\>) | Uses element `Equals` and stops at the first null element in the source; prefer `SequenceEqual` for standard sequence equality |
 | IList\<T\> | RemoveWhere(Func\<T, bool\>) | Conditional item removal |
 | List\<T\> | SetRange(IEnumerable\<T\>) | Clear and replace list contents |
 | **Type & Object Extensions** | | **Type conversion and reflection** |
-| object | TryConvertToType\<T\>(out T, T defaultValue) | Universal type conversion with fallback |
+| object | TryConvertToType\<T\>(out T, T defaultValue) | Attempt conversion; this overload can throw |
 | object | SerializeByTUtils() | Object serialization to JSON |
 | Type | HasInterface(Type interfaceType) | Check if type implements interface |
-| int,long,string,etc | AsEnum\<TEnum\>(TEnum unknownValue) | Safe enum conversion |
+| byte, ushort, int, uint, long, ulong, string | AsEnum\<TEnum\>(TEnum unknownValue) | Convert a number or string to an enum; conversion can throw |
+| short, ushort, int, uint, long, ulong, byte[] | ToHex() | Format as hexadecimal |
 | **Byte Array Extensions** | | **Binary data manipulation** |
 | byte[] | AreEqual(byte[] other) | Byte array comparison |
 | byte[] | ConcatBytes(byte[] other) | Byte array concatenation |
@@ -279,13 +269,13 @@ using (var privateCert = privateCertBase64.GetPrivateCertificate())
 | byte[] | ToBase64String() | Convert byte array to Base64 string |
 | byte[] | ToStringFromUTF8CodedByteArray() | Convert UTF8 byte array to string |
 | **Exception Extensions** | | **Error handling utilities** |
-| Exception | DumpException() | Create detailed exception log entry |
-| Exception | FindInnerException\<T\>() | Find specific inner exception type |
+| Exception | DumpException() | Format exception details, including inner exceptions |
+| Exception | FindInnerException(Type) | Find an exact type match in the exception or its inner exceptions |
 | **Task Extensions** | | **Async/await utilities** |
-| Task | LogExceptions() | Log task exceptions without catching |
-| Task\<T\> | WaitAndGetResult(CancellationToken) | Synchronous task result retrieval |
-| **Reflection Extensions** | | **Compile-time safe reflection** |
-| Expression | GetMemberName\<T, TMemberType\>() | Extract member names at compile time |
+| Task, Task\<T\> | LogExceptions() | Log task faults; cancels the returned task if the original succeeds |
+| Task\<T\> | WaitAndGetResult(CancellationToken) | Wait synchronously; the token cancels the wait, not the task |
+| **Reflection Extensions** | | |
+| T | `GetMemberName(x => x.Property)` | Extract a member name at runtime from a typed expression |
 
 
 

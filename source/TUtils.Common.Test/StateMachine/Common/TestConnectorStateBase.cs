@@ -4,11 +4,11 @@ using TUtils.Common.Test.StateMachine.Signals;
 
 namespace TUtils.Common.Test.StateMachine.Common
 {
-    public abstract class TestConnectorState : State<TestConnectorState, TestConnectorSignal, TestConnectorContext,ITestConnectorSignalExecuter> 
+    public abstract class TestConnectorStateBase : State<TestConnectorStateBase, TestConnectorSignalBase, TestConnectorContext,ITestConnectorSignalExecuter>
         ,ITestConnectorSignalExecuter
     {
         /// <inheritdoc />
-        protected TestConnectorState(string stateName, TestConnectorContext context, IStateMachine4State<TestConnectorState, TestConnectorSignal, ITestConnectorSignalExecuter> stateMachine)
+        protected TestConnectorStateBase(string stateName, TestConnectorContext context, IStateMachine4State<TestConnectorStateBase, TestConnectorSignalBase, ITestConnectorSignalExecuter> stateMachine)
             : base(stateName, context, stateMachine)
         {
         }

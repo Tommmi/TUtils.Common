@@ -20,6 +20,7 @@
   <ItemGroup>
 	<PackageReference Include="FluentAssertions" Version="[7.0.0,8.0.0)" />   
 	<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.15" />
+	<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="MSTest.TestAdapter" Version="3.10.0" />
     <PackageReference Include="MSTest.TestFramework" Version="3.10.0" />
@@ -43,6 +44,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TUtils.Common\TUtils.Common.csproj" />
+    <ProjectReference Include="..\TUtils.Common.StateMachine.Generator\TUtils.Common.StateMachine.Generator.csproj"
+                      OutputItemType="Analyzer" />
   </ItemGroup>
 
 </Project>

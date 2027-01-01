@@ -3,7 +3,7 @@ using TUtils.Common.Test.StateMachine.Common;
 
 namespace TUtils.Common.Test.StateMachine.Signals;
 
-public class SignalShouldConnect : TestConnectorSignal
+public class SignalShouldConnect : TestConnectorSignalBase
 {
     /// <inheritdoc />
     public SignalShouldConnect()

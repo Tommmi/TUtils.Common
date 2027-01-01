@@ -7,14 +7,14 @@ using TUtils.Common.Test.StateMachine.Signals;
 
 namespace TUtils.Common.Test.StateMachine.States;
 
-public class TestConnectorStateReconnecting : TestConnectorState, IDisposable
+public class TestConnectorStateReconnecting : TestConnectorStateBase, IDisposable
 {
     private bool _disposed;
     private TimeSpan _connectingTrialInterval;
 
     /// <inheritdoc />
     public TestConnectorStateReconnecting(TestConnectorContext context, 
-                                       IStateMachine4State<TestConnectorState, TestConnectorSignal, ITestConnectorSignalExecuter> stateMachine,
+                                       IStateMachine4State<TestConnectorStateBase, TestConnectorSignalBase, ITestConnectorSignalExecuter> stateMachine,
                                        TimeSpan connectingTrialInterval)
         : base(stateName: nameof(TestConnectorStateReconnecting), context, stateMachine)
     {
