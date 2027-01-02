@@ -6,43 +6,42 @@ namespace TUtils.Common.Tasks;
 
 public sealed class TaskStorage<T> where T : class
 {
-    private static readonly AsyncLocal<ConcurrentDictionary<string, object>> _context = new();
+    private static readonly AsyncLocal<ConcurrentDictionary<string, object>> LocalValues = new();
 
-    private readonly string _id;
-    private string Key => $"{typeof(T).FullName}:{_id}";
+    private readonly string _storageKey;
 
     public TaskStorage(string id)
     {
-        _id = id ?? throw new ArgumentNullException(nameof(id));
+        ArgumentNullException.ThrowIfNull(id);
+        _storageKey = $"{typeof(T).FullName}:{id}";
     }
 
     public T Value
     {
         get
         {
-            var dict = _context.Value ??= new ConcurrentDictionary<string, object>();
-            if (dict.TryGetValue(Key, out var obj) && obj is T val)
+            var valuesByKey = GetOrInitializeValues();
+            if (valuesByKey.TryGetValue(_storageKey, out var storedValue))
             {
-	            return val;
+                return storedValue as T;
             }
 
             return null;
         }
         set
         {
-            if (value == null)
-            {
-	            throw new ArgumentNullException(nameof(value));
-            }
-            var dict = _context.Value ??= new ConcurrentDictionary<string, object>();
-            dict[Key] = value;
+            ArgumentNullException.ThrowIfNull(value);
+            GetOrInitializeValues()[_storageKey] = value;
         }
     }
 
     public void Clear()
     {
-        var dict = _context.Value;
-        if (dict != null)
-            dict.TryRemove(Key, out _);
+        LocalValues.Value?.TryRemove(_storageKey, out _);
+    }
+
+    private static ConcurrentDictionary<string, object> GetOrInitializeValues()
+    {
+        return LocalValues.Value ??= new ConcurrentDictionary<string, object>();
     }
 }

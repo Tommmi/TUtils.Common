@@ -50,66 +50,42 @@ namespace TUtils.Common.Extensions
 			out IEnumerable<T> singlesInSecondList)
 			where T: IComparable
 		{
-			var first = firstList.OrderBy(it => it).ToList();
-			var second = secondList.OrderBy(it => it).ToList();
-			int countFirst = first.Count;
-			int countSecond = second.Count;
-			var singlesFirst = new List<T>();
-			singlesInFirstList = singlesFirst;
-			var singlesSecond = new List<T>();
-			singlesInSecondList = singlesSecond;
-			var intersectList = new List<T>();
+			var sortedFirst = firstList.OrderBy(item => item).ToList();
+			var sortedSecond = secondList.OrderBy(item => item).ToList();
+			var firstOnly = new List<T>();
+			var secondOnly = new List<T>();
+			var intersection = new List<T>();
+			singlesInFirstList = firstOnly;
+			singlesInSecondList = secondOnly;
 
-			while (countFirst>0 || countSecond>0)
+			int firstIndex = 0;
+			int secondIndex = 0;
+			while (firstIndex < sortedFirst.Count && secondIndex < sortedSecond.Count)
 			{
-				if (countFirst > 0)
+				T firstItem = sortedFirst[firstIndex];
+				T secondItem = sortedSecond[secondIndex];
+				int comparison = firstItem.CompareTo(secondItem);
+				switch (comparison)
 				{
-					var obj1 = first[0];
-					if (countSecond > 0)
-					{
-						var obj2 = second[0];
-
-						int compareValue = obj1.CompareTo(obj2);
-
-						if (compareValue == 0)
-						{
-							intersectList.Add(obj1);
-							first.RemoveAt(0);
-							countFirst--;
-							second.RemoveAt(0);
-							countSecond--;
-						}
-						// if obj1 > obj2
-						else if (compareValue > 0)
-						{
-							singlesSecond.Add(obj2);
-							second.RemoveAt(0);
-							countSecond--;
-						}
-						// if obj1 < obj2
-						else
-						{
-							singlesFirst.Add(obj1);
-							first.RemoveAt(0);
-							countFirst--;
-						}
-					}
-					// if (countSecond == 0)
-					else
-					{
-						singlesFirst.AddRange(first);
+					case < 0:
+						firstOnly.Add(firstItem);
+						firstIndex++;
 						break;
-					}
-				}
-				// countFirst == 0
-				else
-				{
-					singlesSecond.AddRange(second);
-					break;
+					case > 0:
+						secondOnly.Add(secondItem);
+						secondIndex++;
+						break;
+					default:
+						intersection.Add(firstItem);
+						firstIndex++;
+						secondIndex++;
+						break;
 				}
 			}
 
-			return intersectList;
+			firstOnly.AddRange(sortedFirst.Skip(firstIndex));
+			secondOnly.AddRange(sortedSecond.Skip(secondIndex));
+			return intersection;
 		}
 
 	}

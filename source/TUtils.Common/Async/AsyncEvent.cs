@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,93 +8,60 @@ using System.Threading.Tasks;
 namespace TUtils.Common.Async
 {
 	/// <summary>
-	/// An event for which a listener can wait asynchronously.
+	/// An awaitable broadcast signal. Signals are not stored for future waits.
 	/// </summary>
-	/// <remarks>
-	/// <code>
-	/// 	[TestClass]
-	/// 	public class AsyncEventTest
-	/// 	{
-	/// 		[TestMethod]
-	/// 		public async Task TestAsyncEvent1()
-	/// 		{
-	/// 			var cancellationSource = new CancellationTokenSource();
-	/// 			var cancellationToken = cancellationSource.Token;
-	/// 			var myEvent = new AsyncEvent(cancellationToken);
-	/// 			var waitOnEvent = myEvent.RegisterForEvent();
-	/// 			var executed = false;
-	/// 			var sleep = Task.Delay(1000);
-	/// 			sleep.ContinueWith(task =>
-	/// 			{
-	/// 				executed = true;
-	/// 				myEvent.Rise();
-	/// 			});
-	/// 
-	/// 			await waitOnEvent;
-	/// 
-	/// 			Assert.IsTrue(executed);
-	/// 		}
-	/// 	}
-	/// </code>
-	/// </remarks>
 	public class AsyncEvent : AsyncEventBase<bool>
 	{
+		/// <summary>Creates a signal with an optional lifetime cancellation token.</summary>
+		/// <param name="cancellationToken">The token that cancels waits, or null to omit token cancellation.</param>
 		public AsyncEvent(CancellationToken? cancellationToken) : base(cancellationToken)
 		{
 		}
 
 		/// <summary>
-		/// Registers task on event - no deregistration is neccessary.
-		/// Task completes, when method Rise() is called.
+		/// Registers a wait for the next Rise. The constructor token or Dispose can cancel the wait.
 		/// </summary>
-		/// <returns></returns>
+		/// <exception cref="OperationCanceledException">The constructor token has already been canceled.</exception>
+		/// <exception cref="ObjectDisposedException">The event has been disposed.</exception>
 		public Task WaitAsync()
 		{
-			var tcs = new TaskCompletionSource<bool>();
-
-			lock (_sync)
-			{
-				_waitingTasks.Add(tcs);
-			}
-
-			return tcs.Task;
+			return RegisterWaiter();
 		}
 
+		/// <summary>Completes all currently registered waits.</summary>
 		public void Rise()
 		{
-			DoForAllTasks(tcs => tcs.TrySetResult(true));
+			DoForAllTasks(static waiter => waiter.TrySetResult(true));
 		}
 	}
 
+	/// <summary>
+	/// An awaitable broadcast signal that delivers the same result to all current waiters, without buffering it.
+	/// </summary>
 	public class AsyncEvent<TResult> : AsyncEventBase<TResult>
 	{
+		/// <summary>Creates a signal with a lifetime cancellation token.</summary>
+		/// <param name="cancellationToken">The token that cancels waits, or CancellationToken.None.</param>
 		public AsyncEvent(CancellationToken cancellationToken) : base(cancellationToken)
 		{
 		}
 
 		/// <summary>
-		/// Register task on event - no deregistration is neccessary.
-		/// Task completes, when method Rise() is called.
+		/// Registers a wait for the result of the next Rise. The constructor token or Dispose can cancel the wait.
 		/// </summary>
-		/// <returns></returns>
+		/// <exception cref="OperationCanceledException">The constructor token has already been canceled.</exception>
+		/// <exception cref="ObjectDisposedException">The event has been disposed.</exception>
 		public Task<TResult> WaitAsync()
 		{
-			if (_cancellationToken.HasValue)
-				_cancellationToken.Value.ThrowIfCancellationRequested();
-			var tcs = new TaskCompletionSource<TResult>();
-
-			lock (_sync)
-			{
-				_waitingTasks.Add(tcs);
-			}
-
-			return tcs.Task;
+			return RegisterWaiter();
 		}
 
+		/// <summary>Completes all currently registered waits with the same result.</summary>
+		/// <param name="arg">The result to deliver to each waiter.</param>
 		// ReSharper disable once UnusedMember.Global
 		public void Rise(TResult arg)
 		{
-			DoForAllTasks(tcs=>tcs.TrySetResult(arg));
+			DoForAllTasks(waiter => waiter.TrySetResult(arg));
 		}
 	}
 
@@ -104,60 +70,87 @@ namespace TUtils.Common.Async
 		protected readonly CancellationToken? _cancellationToken;
 		protected readonly List<TaskCompletionSource<TResult>> _waitingTasks;
 		protected readonly object _sync = new object();
-		private Nullable<CancellationTokenRegistration> _cancelRegistration;
+		private readonly CancellationTokenRegistration _cancelRegistration;
+		private bool _isDisposed;
 
-		/// <summary>
-		/// 
-		/// </summary>
-		/// <param name="cancellationToken">may be null</param>
 		protected AsyncEventBase(CancellationToken? cancellationToken)
 		{
 			_cancellationToken = cancellationToken;
 			_waitingTasks = new List<TaskCompletionSource<TResult>>();
-			_cancelRegistration = cancellationToken.HasValue ? cancellationToken.Value.Register(OnCanceled) : default(CancellationTokenRegistration);
+			_cancelRegistration = cancellationToken.HasValue
+				? cancellationToken.Value.Register(OnCanceled)
+				: default;
 		}
 
 		private void OnCanceled()
 		{
-			_cancelRegistration?.Dispose();
-			_cancelRegistration = null;
-			DoForAllTasks(tcs=>tcs.TrySetCanceled());
+			CancellationToken token = _cancellationToken.GetValueOrDefault();
+			DoForAllTasks(waiter => waiter.TrySetCanceled(token));
+		}
+
+		internal Task<TResult> RegisterWaiter()
+		{
+			lock (_sync)
+			{
+				ObjectDisposedException.ThrowIf(_isDisposed, this);
+				// Cancellation drains the waiter list under this same lock.
+				_cancellationToken.GetValueOrDefault().ThrowIfCancellationRequested();
+				var waiter = new TaskCompletionSource<TResult>();
+				_waitingTasks.Add(waiter);
+				return waiter.Task;
+			}
 		}
 
 		protected void DoForAllTasks(Action<TaskCompletionSource<TResult>> action)
 		{
-			List<TaskCompletionSource<TResult>> waitingTasksCopy;
-
+			TaskCompletionSource<TResult>[] waiters;
 			lock (_sync)
 			{
-				if (!_waitingTasks.Any())
-					return;
-				waitingTasksCopy = _waitingTasks.ToList();
-				_waitingTasks.Clear();
+				waiters = TakeWaitersUnderLock();
 			}
 
-			foreach (var tcs in waitingTasksCopy)
+			CompleteWaiters(waiters, action);
+		}
+
+		private static void CompleteWaiters(
+			TaskCompletionSource<TResult>[] waiters,
+			Action<TaskCompletionSource<TResult>> completeWaiterAction)
+		{
+			// Completing a waiter can run its continuation inline, so notify outside the lock.
+			foreach (TaskCompletionSource<TResult> waiter in waiters)
 			{
-				var task = tcs.Task;
-				if (!task.IsCanceled
-					&& !task.IsCompleted
-					&& !task.IsFaulted)
+				if (!waiter.Task.IsCompleted)
 				{
-					action(tcs); // do it outside lock() !
+					completeWaiterAction(waiter);
 				}
 			}
 		}
 
+		private TaskCompletionSource<TResult>[] TakeWaitersUnderLock()
+		{
+			var waiters = _waitingTasks.ToArray();
+			_waitingTasks.Clear();
+			return waiters;
+		}
+
+		/// <summary>Cancels all still-registered waits and prevents new ones.</summary>
 		public void Dispose()
 		{
-			_cancelRegistration?.Dispose();
-			_cancelRegistration = null;
+			TaskCompletionSource<TResult>[] waiters;
 			lock (_sync)
 			{
-				_waitingTasks.Clear();
+				if (_isDisposed)
+				{
+					return;
+				}
+
+				_isDisposed = true;
+				waiters = TakeWaitersUnderLock();
 			}
+
+			// An in-flight cancellation callback may be running a waiter's continuation.
+			_cancelRegistration.Unregister();
+			CompleteWaiters(waiters, static waiter => waiter.TrySetCanceled());
 		}
 	}
-
-	// ReSharper disable once UnusedMember.Global
 }

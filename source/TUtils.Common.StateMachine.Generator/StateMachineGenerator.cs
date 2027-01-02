@@ -34,10 +34,18 @@ public sealed class StateMachineGenerator : IIncrementalGenerator
 
         context.RegisterSourceOutput(definitions, static (output, result) =>
         {
-            if (result.Error is not null)
-                output.ReportDiagnostic(result.Error);
-            else if (result.Definition is { } definition)
-                output.AddSource(definition.HintName, SourceText.From(StateMachineSource.Render(definition), Encoding.UTF8));
+            var (definition, error) = result;
+            if (error is not null)
+            {
+                output.ReportDiagnostic(error);
+                return;
+            }
+
+            if (definition is not null)
+            {
+                var source = SourceText.From(StateMachineSource.Render(definition), Encoding.UTF8);
+                output.AddSource(definition.HintName, source);
+            }
         });
     }
 
@@ -46,41 +54,59 @@ public sealed class StateMachineGenerator : IIncrementalGenerator
     {
         var type = (INamedTypeSymbol)input.TargetSymbol;
         var attribute = input.Attributes[0];
-        if (type.GetAttributes().Count(item => SymbolEqualityComparer.Default.Equals(
-                item.AttributeClass, attribute.AttributeClass)) != 1)
-            return default;
-
-        if (!IsSupportedClass(type, input.TargetNode))
-            return (null, Diagnostic.Create(InvalidDeclaration, input.TargetNode.GetLocation(), type.Name));
-
-        var definition = new StateMachineDefinition(
-            GetNamespace(type),
-            type.Name.Substring(0, type.Name.Length - StateMachineDefinition.MachineSuffix.Length),
-            type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal",
-            ReadNames(attribute, "Signals"),
-            ReadNames(attribute, "States"),
-            GetArgument(attribute, "InitialState").Value as string ?? string.Empty);
-        if (GetConfigurationError(definition) is { } error)
+        bool hasSingleAttribute = type.GetAttributes().Count(
+            item => SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute.AttributeClass)) == 1;
+        if (!hasSingleAttribute)
         {
-            var location = attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken).GetLocation();
-            return (null, Diagnostic.Create(InvalidConfiguration, location, type.Name, error));
+            return default;
         }
 
-        return (definition, null);
+        if (!IsSupportedClass(type, input.TargetNode))
+        {
+            return (null, Diagnostic.Create(InvalidDeclaration, input.TargetNode.GetLocation(), type.Name));
+        }
+
+        StateMachineDefinition definition = CreateDefinition(type, attribute);
+        string? error = GetConfigurationError(definition);
+        if (error is null)
+        {
+            return (definition, null);
+        }
+
+        var location = attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken).GetLocation();
+        return (null, Diagnostic.Create(InvalidConfiguration, location, type.Name, error));
+    }
+
+    private static StateMachineDefinition CreateDefinition(INamedTypeSymbol type, AttributeData attribute)
+    {
+        string machinePrefix = type.Name.Substring(0, type.Name.Length - StateMachineDefinition.MachineSuffix.Length);
+        string access = type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
+        string initialState = GetArgument(attribute, "InitialState").Value as string ?? string.Empty;
+        return new StateMachineDefinition(
+            GetNamespace(type),
+            machinePrefix,
+            access,
+            ReadNames(attribute, "Signals"),
+            ReadNames(attribute, "States"),
+            initialState);
     }
 
     private static bool IsSupportedClass(INamedTypeSymbol type, SyntaxNode declaration)
     {
-        return declaration is ClassDeclarationSyntax classDeclaration
-            && classDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword)
-            && type.ContainingType is null
-            && !type.IsFileLocal
-            && !type.IsGenericType
+        if (declaration is not ClassDeclarationSyntax classDeclaration)
+        {
+            return false;
+        }
+
+        bool isPartial = classDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
+        bool isTopLevel = type.ContainingType is null && !type.IsFileLocal;
+        bool canSupplyBaseClass = type.BaseType?.SpecialType == SpecialType.System_Object;
+        bool canInstantiate = !type.IsGenericType
             && !type.IsStatic
-            && !type.IsAbstract
-            && type.BaseType?.SpecialType == SpecialType.System_Object
-            && type.Name.Length > StateMachineDefinition.MachineSuffix.Length
+            && !type.IsAbstract;
+        bool hasMachineName = type.Name.Length > StateMachineDefinition.MachineSuffix.Length
             && type.Name.EndsWith(StateMachineDefinition.MachineSuffix, StringComparison.Ordinal);
+        return isPartial && isTopLevel && canSupplyBaseClass && canInstantiate && hasMachineName;
     }
 
     private static string GetNamespace(INamedTypeSymbol type)
@@ -107,17 +133,34 @@ public sealed class StateMachineGenerator : IIncrementalGenerator
 
     private static string? GetConfigurationError(StateMachineDefinition definition)
     {
-        if (ValidateNames(definition.Signals, "Signals", "Base") is { } signalError)
+        string? signalError = ValidateNames(definition.Signals, "Signals", "Base");
+        if (signalError is not null)
+        {
             return signalError;
+        }
 
-        if (ValidateNames(definition.States, "States", "Base", "Machine", definition.ContextName,
-                StateMachineDefinition.InitializeStatesMethod, StateMachineDefinition.InitializedField) is { } stateError)
+        string? stateError = ValidateNames(
+            definition.States,
+            "States",
+            "Base",
+            "Machine",
+            definition.ContextName,
+            StateMachineDefinition.InitializeStatesMethod,
+            StateMachineDefinition.InitializedField);
+        if (stateError is not null)
+        {
             return stateError;
+        }
 
         if (definition.States.IsEmpty)
+        {
             return "declare at least one state in States";
+        }
+
         if (!definition.States.Contains(definition.InitialState))
+        {
             return "InitialState must name one of the declared states";
+        }
 
         return null;
     }
@@ -130,8 +173,7 @@ public sealed class StateMachineGenerator : IIncrementalGenerator
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            if (name.Length == 0 || name[0] == '@' || !SyntaxFacts.IsValidIdentifier(name)
-                || SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None)
+            if (!IsValidShortName(name))
                 return $"'{name}' is not a valid short name in {property}";
             if (reserved.Contains(name))
                 return $"'{name}' is reserved in {property}";
@@ -141,11 +183,23 @@ public sealed class StateMachineGenerator : IIncrementalGenerator
 
         return null;
     }
+
+    private static bool IsValidShortName(string name)
+    {
+        return name.Length > 0
+            && name[0] != '@'
+            && SyntaxFacts.IsValidIdentifier(name)
+            && SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None;
+    }
 }
 
 internal sealed class StateMachineDefinition(
-    string @namespace, string prefix, string access,
-    ImmutableArray<string> signals, ImmutableArray<string> states, string initialState)
+    string @namespace,
+    string prefix,
+    string access,
+    ImmutableArray<string> signals,
+    ImmutableArray<string> states,
+    string initialState)
 {
     public const string MachineSuffix = "StateMachine";
     public const string InitializeStatesMethod = "InitializeGeneratedStates";
@@ -163,6 +217,7 @@ internal sealed class StateMachineDefinition(
     public string ExecuterName => "I" + Prefix + "SignalExecuter";
     public string StateBase => StateType("Base");
     public string SignalBase => SignalType("Base");
+    public string FrameworkTypeArguments => $"{StateBase}, {SignalBase}, {ContextName}, {ExecuterName}";
     public string HintName => (Namespace.Length == 0 ? MachineName : Namespace.Replace("@", "") + "." + MachineName)
         + ".g.cs";
 

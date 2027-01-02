@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace TUtils.Common.Logging.Common
 {
 	/// <summary>
-	/// Interface zu einem Logging-Service
+	/// Filters and writes log entries for a logging backend.
 	/// </summary>
 	public interface ILogWriter
 	{

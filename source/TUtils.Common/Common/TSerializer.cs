@@ -22,13 +22,14 @@ namespace TUtils.Common.Common
 
         public static bool TryDeserialize<T>(string json, out T result)
         {
+            if (json is null)
+            {
+                result = default;
+                return false;
+            }
+
             try
             {
-                if(json == null)
-                {
-	                result = default;
-                    return false;
-                }
                 result = JsonSerializer.Deserialize<T>(json, _options);
                 return true;
             }
@@ -41,27 +42,23 @@ namespace TUtils.Common.Common
 
         private static JsonSerializerOptions CreateOptions()
         {
-            var opts = new JsonSerializerOptions
+            return new JsonSerializerOptions
             {
                 WriteIndented = true,
-
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-
                 ReferenceHandler = ReferenceHandler.IgnoreCycles,
-
                 PropertyNameCaseInsensitive = true,
                 ReadCommentHandling = JsonCommentHandling.Skip,
                 AllowTrailingCommas = true,
 
-                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                Converters =
+                {
+                    new JsonStringEnumConverter(),
+                    new DateTimeRoundtripConverter(),
+                    new DateTimeOffsetRoundtripConverter()
+                }
             };
-
-            opts.Converters.Add(new JsonStringEnumConverter());
-
-            opts.Converters.Add(new DateTimeRoundtripConverter());
-            opts.Converters.Add(new DateTimeOffsetRoundtripConverter());
-
-            return opts;
         }
 
         private sealed class DateTimeRoundtripConverter : JsonConverter<DateTime>

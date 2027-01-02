@@ -64,18 +64,16 @@ namespace TUtils.Common.StateMachine;
 ///     connectedState.SendHeartbeat();
 /// }
 /// </example>
-public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : IStateMachine<TStateBase, TSignalBase, TISignalExecuter>,
-                                                                                IStateMachine4State<TStateBase, TSignalBase, TISignalExecuter>
+public class StateMachine<TStateBase, TSignalBase, TContext, TISignalExecuter>
+    : IStateMachine<TStateBase, TSignalBase, TISignalExecuter>,
+      IStateMachine4State<TStateBase, TSignalBase, TISignalExecuter>
     where TStateBase : State<TStateBase, TSignalBase, TContext, TISignalExecuter>, TISignalExecuter
     where TSignalBase : Signal<TSignalBase, TISignalExecuter>
 {
-    /// <summary>
-    /// Synchronization object used to ensure thread-safe access to the state machine's internal state.
-    /// All state transitions and signal processing are protected by this lock.
-    /// </summary>
-    private object _sync = new object();
+    private readonly object _currentStateLock = new object();
 
-    private TSemaphore _semaphore = new TSemaphore(reentranceable:true);
+    // Lifecycle and signal handlers can await transitions on the same machine.
+    private readonly TSemaphore _operationSemaphore = new TSemaphore(reentranceable: true);
 
     /// <summary>
     /// Gets the name of this state machine instance.
@@ -87,8 +85,8 @@ public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : 
     /// The internal storage for the current state. Access should be through the CurrentState property
     /// to ensure proper thread safety.
     /// </summary>
-    private TStateBase _currentState = null;
-    
+    private TStateBase _currentState;
+
     /// <summary>
     /// Gets the current active state of the state machine.
     /// This property provides thread-safe access to the current state and is the primary way
@@ -115,21 +113,21 @@ public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : 
     /// </example>
     public TStateBase CurrentState
     {
-	    get
+        get
         {
-            lock (_sync)
+            lock (_currentStateLock)
             {
                 return _currentState;
             }
         }
 
-	    private set
-	    {
-		    lock (_sync)
-		    {
-			    _currentState = value;
-		    }
-	    }
+        private set
+        {
+            lock (_currentStateLock)
+            {
+                _currentState = value;
+            }
+        }
     }
 
     /// <summary>
@@ -170,12 +168,8 @@ public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : 
     /// </example>
     public async Task Initialize(TStateBase initialState)
     {
-        await _semaphore.DoSynchronized(async () =>
-        {
-            CurrentState = initialState;
-            await CurrentState.OnEntered();
-        });
-	}
+        await _operationSemaphore.DoSynchronized(() => EnterStateAsync(initialState));
+    }
 
     /// <summary>
     /// Triggers a signal to be processed by the current state.
@@ -218,10 +212,7 @@ public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : 
     /// </example>
     public async Task Trigger(TSignalBase signal)
     {
-        await _semaphore.DoSynchronized(async () =>
-        {
-            await signal.Trigger(CurrentState);
-        });
+        await _operationSemaphore.DoSynchronized(() => signal.Trigger(CurrentState));
     }
 
     /// <summary>
@@ -257,11 +248,16 @@ public class StateMachine<TStateBase, TSignalBase,TContext, TISignalExecuter> : 
     /// </example>
     public async Task Switch2State(TStateBase state)
     {
-        await _semaphore.DoSynchronized(async () =>
+        await _operationSemaphore.DoSynchronized(async () =>
         {
             await CurrentState.OnLeaving();
-            CurrentState = state;
-            await CurrentState.OnEntered();
+            await EnterStateAsync(state);
         });
+    }
+
+    private async Task EnterStateAsync(TStateBase state)
+    {
+        CurrentState = state;
+        await CurrentState.OnEntered();
     }
 }

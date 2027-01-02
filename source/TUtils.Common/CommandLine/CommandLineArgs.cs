@@ -5,6 +5,7 @@ using TUtils.Common.CommandLine.Common;
 
 namespace TUtils.Common.CommandLine
 {
+	[System.Obsolete("CommandLineArgs is deprecated. Use System.CommandLine for new tools.", error: false)]
 	public class CommandLineArgs : IEnumerable<ICommandLineArg>
 	{
 		#region private
@@ -45,28 +46,34 @@ namespace TUtils.Common.CommandLine
 			_commandArgDefs = commandArgDefs;
 			_commandLineArgs = commandLineArgs;
 
-			var argObjs = new List<ICommandLineArg>();
+			var parsedArguments = ParseDefinedArguments(commandLineArgs, commandArgDefs);
+			Args = parsedArguments;
 
-			foreach (var commandArgDef in commandArgDefs)
+			return new CommandLineParseResult().Init(
+				succeeded: parsedArguments.Count == commandArgDefs.Length,
+				failedCommandArgs: commandArgDefs
+					.Where(definition => parsedArguments.All(argument => argument.Key != definition.Key))
+					.Select(definition => definition.Key));
+		}
+
+		private static List<ICommandLineArg> ParseDefinedArguments(
+			string[] rawArguments,
+			CommandLineArgDefinitionBase[] definitions)
+		{
+			var parsedArguments = new List<ICommandLineArg>();
+			foreach (CommandLineArgDefinitionBase definition in definitions)
 			{
-				foreach (var commandLineArg in commandLineArgs)
+				foreach (string rawArgument in rawArguments)
 				{
-					ICommandLineArg argObj;
-					if (commandArgDef.TryGetCommandLineArg(commandLineArg, out argObj))
+					if (definition.TryGetCommandLineArg(rawArgument, out ICommandLineArg argument))
 					{
-						argObjs.Add(argObj);
+						parsedArguments.Add(argument);
 						break;
 					}
 				}
 			}
 
-			Args = argObjs;
-
-			return new CommandLineParseResult().Init(
-				succeeded: argObjs.Count == commandArgDefs.Length,
-				failedCommandArgs: commandArgDefs
-					.Where(def=>argObjs.All(argObj=>argObj.Key!=def.Key))
-					.Select(def=>def.Key));
+			return parsedArguments;
 		}
 
 		IEnumerator<ICommandLineArg> IEnumerable<ICommandLineArg>.GetEnumerator()

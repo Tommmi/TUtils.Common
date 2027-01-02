@@ -1,238 +1,225 @@
 ﻿using System;
 using System.Threading;
 using System.Threading.Tasks;
-using TUtils.Common.Common;
-using TUtils.Common.Tasks;
 // ReSharper disable InconsistentNaming
 
 namespace TUtils.Common.Async
 {
+	/// <summary>
+	/// Runs asynchronous operations one at a time, with optional reentrancy.
+	/// </summary>
+	/// <remarks>
+	/// In reentrant mode, operations that inherit a live permit share it and are not serialized against each other.
+	/// Other callers cannot acquire the permit until the last operation sharing it finishes.
+	/// The constructor token and timeouts only apply to acquiring a new permit, not to executing callbacks.
+	/// </remarks>
 	public class TSemaphore : IDisposable
 	{
-		#region fields
+		private readonly object _stateLock = new();
+		private readonly SemaphoreSlim _semaphore = new(initialCount: 1, maxCount: 1);
+		private readonly AsyncLocal<Permission> _taskLocalPermission;
+		private readonly CancellationToken _acquisitionCancellationToken;
+		private readonly CancellationTokenSource _waitCancellationSource;
 
-		private readonly CancellationToken? _cancellationToken;
-		private readonly bool _reentranceable;
-		private readonly SemaphoreSlim _concurrencySemaphore = new SemaphoreSlim(1, 1);
-		private readonly Guid _taskStorageId = Guid.NewGuid();
-		private TaskStorage<BoxedObject<int>> _taskStorage;
+		// Stored separately because CancellationTokenSource.Token throws after the source is disposed.
+		private readonly CancellationToken _waitCancellationToken;
+		private bool _disposalStarted;
 
-		#endregion
-
-		#region constructor
-
+		/// <summary>Creates a semaphore whose pending acquisitions can be canceled.</summary>
+		/// <param name="cancellationToken">The token that cancels attempts to acquire a new permit.</param>
+		/// <param name="reentranceable">Whether operations may share an inherited permit.</param>
 		public TSemaphore(CancellationToken cancellationToken, bool reentranceable)
 		{
-			_cancellationToken = cancellationToken;
-			_reentranceable = reentranceable;
+			_acquisitionCancellationToken = cancellationToken;
+			_waitCancellationSource = cancellationToken.CanBeCanceled
+				? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+				: new CancellationTokenSource();
+			_waitCancellationToken = _waitCancellationSource.Token;
 
-			EnsureTaskStorage();
+			if (reentranceable)
+			{
+				_taskLocalPermission = new AsyncLocal<Permission>();
+			}
 		}
 
-		public TSemaphore(bool reentranceable)
+		/// <summary>Creates a semaphore without an external cancellation token.</summary>
+		/// <param name="reentranceable">Whether operations may share an inherited permit.</param>
+		public TSemaphore(bool reentranceable) : this(CancellationToken.None, reentranceable)
 		{
-			_reentranceable = reentranceable;
-			EnsureTaskStorage();
 		}
 
-		#endregion
-
-
-		#region IDisposable
-
+		/// <summary>
+		/// Cancels pending acquisitions and rejects new operations with ObjectDisposedException.
+		/// Operations that already hold a permit can finish.
+		/// </summary>
 		public void Dispose()
 		{
-			_concurrencySemaphore?.Dispose();
+			if (!TryBeginDisposal())
+			{
+				return;
+			}
+
+			// _semaphore is not disposed because running operations still have to release it.
+			// SemaphoreSlim only needs disposal when AvailableWaitHandle is used.
+			_waitCancellationSource.Cancel();
+			_waitCancellationSource.Dispose();
 		}
-
-		#endregion
-
-		#region public
 
 		public async Task DoSynchronized(Func<Task> action)
 		{
-			bool mustCallRelease = false;
-
-			try
+			await RunWithLock(async () =>
 			{
-				if (!HandleReentrance())
-				{
-					var waitResult = await WaitEndless();
-					mustCallRelease = waitResult.mustCallRelease;
-
-					if (!waitResult.succeeded)
-					{
-						return;
-					}
-
-				}
-
 				await action();
-			}
-			finally
-			{
-				DoFinally(mustCallRelease: mustCallRelease);
-			}
+				return ValueTuple.Create();
+			}, timeout: null);
 		}
 
 		public async Task<TResult> DoSynchronized<TResult>(Func<Task<TResult>> action)
 		{
-			bool mustCallRelease = false;
-
-			try
-			{
-				if (!HandleReentrance())
-				{
-					var waitResult = await WaitEndless();
-					mustCallRelease = waitResult.mustCallRelease;
-
-					if (!waitResult.succeeded)
-					{
-						return default;
-					}
-
-				}
-				return await action();
-			}
-			finally
-			{
-				DoFinally(mustCallRelease: mustCallRelease);
-			}
+			(_, TResult result) = await RunWithLock(action, timeout: null);
+			return result;
 		}
 
 		public async Task<bool> TryDoSynchronizedWithTimeout(TimeSpan timeout, Func<Task> action)
 		{
-			bool mustCallRelease = false;
+			(bool succeeded, _) = await RunWithLock(async () =>
+			{
+				await action();
+				return ValueTuple.Create();
+			}, timeout);
+
+			return succeeded;
+		}
+
+		public async Task<(bool succeeded, TResult result)> TryDoSynchronizedWithTimeout<TResult>(
+			TimeSpan timeout,
+			Func<Task<TResult>> action)
+		{
+			return await RunWithLock(action, timeout);
+		}
+
+		private async Task<(bool succeeded, TResult result)> RunWithLock<TResult>(
+			Func<Task<TResult>> actionFunc,
+			TimeSpan? timeout)
+		{
+			Permission permission = TryGetTaskLocalPermissionAndEnter();
+
+			// if semaphore isn't belonging to this task
+			if (permission is null)
+			{
+				bool acquiredPermit = await TryEnterSlimSemaphore(timeout);
+				if (!acquiredPermit)
+				{
+					return (succeeded: false, result: default);
+				}
+			}
 
 			try
 			{
-				if (!HandleReentrance())
-				{
-					var waitResult = await WaitWithTimeout(timeout);
-					mustCallRelease = waitResult.mustCallRelease;
+				// A lease set inside the async wait helper would not flow back to the callback.
+				permission ??= CreatePermissionAndAssignToTaskLocalStorage();
+				TResult result = await actionFunc();
+				return (succeeded: true, result);
+			}
+			finally
+			{
+				LeavePermission(permission);
+			}
+		}
 
-					if (!waitResult.succeeded)
-					{
-						return false;
-					}
+		private Permission TryGetTaskLocalPermissionAndEnter()
+		{
+			lock (_stateLock)
+			{
+				ObjectDisposedException.ThrowIf(_disposalStarted, this);
+
+				Permission taskLocalPermission = _taskLocalPermission?.Value;
+				if (taskLocalPermission is null
+					|| taskLocalPermission.ActiveOperationCount == 0)
+				{
+					return null;
 				}
 
-				await action();
+				taskLocalPermission.ActiveOperationCount++;
+				return taskLocalPermission;
+			}
+		}
+
+		private async Task<bool> TryEnterSlimSemaphore(TimeSpan? timeout)
+		{
+			_acquisitionCancellationToken.ThrowIfCancellationRequested();
+			try
+			{
+				if (timeout.HasValue)
+				{
+					return await _semaphore.WaitAsync(timeout.Value, _waitCancellationToken);
+				}
+
+				await _semaphore.WaitAsync(_waitCancellationToken);
 				return true;
 			}
-			finally
+			catch (OperationCanceledException)
 			{
-				DoFinally(mustCallRelease:mustCallRelease);
+				_acquisitionCancellationToken.ThrowIfCancellationRequested();
+				throw;
 			}
 		}
 
-		public async Task<(bool succeeded, TResult result)> TryDoSynchronizedWithTimeout<TResult>(TimeSpan timeout, Func<Task<TResult>> action)
+		private Permission CreatePermissionAndAssignToTaskLocalStorage()
 		{
-			bool mustCallRelease = false;
-
-			try
+			lock (_stateLock)
 			{
-				if (!HandleReentrance())
+				if (_disposalStarted)
 				{
-					var waitResult = await WaitWithTimeout(timeout);
-					mustCallRelease = waitResult.mustCallRelease;
-
-					if (!waitResult.succeeded)
-					{
-						return (succeeded: false, result: default);
-					}
-				}
-
-				var res = await action();
-				return (succeeded: true, result: res);
-			}
-			finally
-			{
-				DoFinally(mustCallRelease: mustCallRelease);
-			}
-		}
-
-		#endregion
-
-		#region private
-
-		private void DoFinally(bool mustCallRelease)
-		{
-			if(mustCallRelease)
-			{
-				_concurrencySemaphore.Release();
-			}
-
-			if(_reentranceable)
-			{
-				if (_taskStorage.Value != null)
-				{
-					_taskStorage.Value.Value--;
+					throw new OperationCanceledException("The semaphore was disposed while acquiring a permit.");
 				}
 			}
+
+			if (_taskLocalPermission is null)
+			{
+				return null;
+			}
+
+			var sharedPermit = new Permission();
+			_taskLocalPermission.Value = sharedPermit;
+			return sharedPermit;
 		}
 
-		private void EnsureTaskStorage()
+		private void LeavePermission(Permission permission)
 		{
-			if(_reentranceable)
+			int remainingOperations = 0;
+			if (permission is not null)
 			{
-				_taskStorage = new TaskStorage<BoxedObject<int>>(id: _taskStorageId.ToString());
-			}
-		}
-
-		private async Task<(bool succeeded, bool mustCallRelease)> WaitEndless()
-		{
-			if(_cancellationToken.HasValue)
-			{
-				_cancellationToken.Value.ThrowIfCancellationRequested();
-				await _concurrencySemaphore.WaitAsync(cancellationToken: _cancellationToken.Value);
-			}
-			else
-			{
-				await _concurrencySemaphore.WaitAsync();
-			}
-			return (succeeded: true, mustCallRelease: true);
-		}
-
-		private bool HandleReentrance()
-		{
-			if(_reentranceable)
-			{
-				if (_taskStorage.Value == null)
+				lock (_stateLock)
 				{
-					_taskStorage.Value = new BoxedObject<int>();
+					permission.ActiveOperationCount--;
+					remainingOperations = permission.ActiveOperationCount;
+				}
+			}
+
+			if (remainingOperations == 0)
+			{
+				_semaphore.Release();
+			}
+		}
+
+		private bool TryBeginDisposal()
+		{
+			lock (_stateLock)
+			{
+				if (_disposalStarted)
+				{
+					return false;
 				}
 
-				bool isReentrance = _taskStorage.Value.Value > 0;
-				_taskStorage.Value.Value++;
-				return isReentrance;
+				_disposalStarted = true;
+				return true;
 			}
-
-			return false;
 		}
 
-		private async Task<(bool succeeded, bool mustCallRelease)> WaitWithTimeout(TimeSpan timeout)
+		private sealed class Permission
 		{
-			bool entered;
-
-			if (_cancellationToken.HasValue)
-			{
-				_cancellationToken.Value.ThrowIfCancellationRequested();
-				entered = await _concurrencySemaphore.WaitAsync(timeout: timeout, cancellationToken: _cancellationToken.Value);
-			}
-			else
-			{
-				entered = await _concurrencySemaphore.WaitAsync(timeout: timeout);
-			}
-
-			if (!entered)
-			{
-				return (succeeded: false, mustCallRelease: false);
-			}
-
-			return (succeeded: true, mustCallRelease: true);
+			public int ActiveOperationCount { get; set; } = 1;
 		}
-
-		#endregion
 	}
 }

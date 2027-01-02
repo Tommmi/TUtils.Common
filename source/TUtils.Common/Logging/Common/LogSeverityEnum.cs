@@ -1,20 +1,20 @@
 ﻿namespace TUtils.Common.Logging.Common
 {
 	/// <summary>
-	/// Alle Logglevel
+	/// Log severity levels, ordered from most to least severe.
 	/// </summary>
 	public enum LogSeverityEnum
 	{
 		/// <summary>
-		/// Fehler
+		/// Error.
 		/// </summary>
 		ERROR,
 		/// <summary>
-		/// Warnung
+		/// Warning.
 		/// </summary>
 		WARNING,
 		/// <summary>
-		/// Information
+		/// Information.
 		/// </summary>
 		INFO
 	}

@@ -660,77 +660,93 @@ namespace TUtils.Common.Security.Asymmetric.RSACryptoServiceProvider
 
 		public static byte[] EncryptDecrypt(this Certificate certificate, byte[] data, bool encrypt)
 		{
-			if (certificate == null)
-				throw new ArgumentNullException(nameof(certificate));
-			if (data == null)
-				throw new ArgumentNullException(nameof(data));
+			ArgumentNullException.ThrowIfNull(certificate);
+			ArgumentNullException.ThrowIfNull(data);
 			if (data.Length == 0)
+			{
 				return new byte[0];
+			}
 
 			certificate.ThrowIfDisposed();
-
+			string operation = encrypt ? "encryption" : "decryption";
 			try
 			{
-				if (certificate.Rsa == null)
-					certificate.Rsa = encrypt ? ((PublicCertificate)certificate).GetPublicRsa() : ((PrivateCertificate)certificate).GetPrivateRsa();
-				var rsa = certificate.Rsa;
-				Func<byte[], byte[]> transform = encrypt 
-					? (Func<byte[], byte[]>)(d => EncryptData(rsa, d)) 
-					: d => DecryptData(rsa, d);
+				var rsa = GetOperationKey(certificate, encrypt);
+				Func<byte[], byte[]> transformBlockFunc = encrypt
+					? block => EncryptData(rsa, block)
+					: block => DecryptData(rsa, block);
 
-				var maxByteCount = rsa.KeySize / 8;
-				if (encrypt)
-					maxByteCount /= 2; // must be much smaller than key size
-
-				byte[] bytesCopied = null;
-				byte[] result = null;
-				
-				for (int i = 0; i < data.Length; i += maxByteCount)
-				{
-					try
-					{
-						if (i + maxByteCount < data.Length)
-						{
-							if (bytesCopied == null)
-								bytesCopied = new byte[maxByteCount];
-							Array.Copy(data, i, bytesCopied, 0, maxByteCount);
-							var processedBytes = transform(bytesCopied);
-							if (result == null)
-								result = processedBytes;
-							else
-								result = result.ConcatBytes(processedBytes);
-						}
-						else
-						{
-							if (result == null)
-								return transform(data);
-							bytesCopied = new byte[data.Length - i];
-							Array.Copy(data, i, bytesCopied, 0, bytesCopied.Length);
-							var processedBytes = transform(bytesCopied);
-							return result.ConcatBytes(processedBytes);
-						}
-					}
-					catch (System.Security.Cryptography.CryptographicException)
-					{
-						throw; // Re-throw crypto exceptions as-is
-					}
-					catch (Exception ex)
-					{
-						throw new System.Security.Cryptography.CryptographicException(
-							$"An error occurred during {(encrypt ? "encryption" : "decryption")} operation.", ex);
-					}
-				}
-				return result ?? new byte[0];
+				int keySizeInBytes = rsa.KeySize / 8;
+				// Preserve the legacy block size so existing ciphertext can still be read.
+				int blockSize = encrypt ? keySizeInBytes / 2 : keySizeInBytes;
+				return TransformBlocks(data, blockSize, transformBlockFunc, operation);
 			}
 			catch (System.Security.Cryptography.CryptographicException)
 			{
-				throw; // Re-throw crypto exceptions as-is
+				throw;
 			}
-			catch (Exception ex)
+			catch (Exception exception)
 			{
 				throw new System.Security.Cryptography.CryptographicException(
-					$"An unexpected error occurred during {(encrypt ? "encryption" : "decryption")}.", ex);
+					$"An unexpected error occurred during {operation}.", exception);
 			}
+		}
+
+		private static System.Security.Cryptography.RSA GetOperationKey(Certificate certificate, bool encrypt)
+		{
+			if (certificate.Rsa is null)
+			{
+				certificate.Rsa = encrypt
+					? ((PublicCertificate)certificate).GetPublicRsa()
+					: ((PrivateCertificate)certificate).GetPrivateRsa();
+			}
+
+			return certificate.Rsa;
+		}
+
+		private static byte[] TransformBlocks(
+			byte[] data,
+			int blockSize,
+			Func<byte[], byte[]> transformBlockFunc,
+			string operation)
+		{
+			try
+			{
+				return TransformBlocks(data, blockSize, transformBlockFunc);
+			}
+			catch (System.Security.Cryptography.CryptographicException)
+			{
+				throw;
+			}
+			catch (Exception exception)
+			{
+				throw new System.Security.Cryptography.CryptographicException(
+					$"An error occurred during {operation} operation.", exception);
+			}
+		}
+
+		private static byte[] TransformBlocks(byte[] data, int blockSize, Func<byte[], byte[]> transformBlockFunc)
+		{
+			byte[] block = null;
+			byte[] transformedData = null;
+			int offset = 0;
+			while (offset + blockSize < data.Length)
+			{
+				block ??= new byte[blockSize];
+				Array.Copy(data, offset, block, 0, blockSize);
+				byte[] transformedBlock = transformBlockFunc(block);
+				transformedData = transformedData is null ? transformedBlock : transformedData.ConcatBytes(transformedBlock);
+				offset += blockSize;
+			}
+
+			if (transformedData is null)
+			{
+				return transformBlockFunc(data);
+			}
+
+			var lastBlock = new byte[data.Length - offset];
+			Array.Copy(data, offset, lastBlock, 0, lastBlock.Length);
+			return transformedData.ConcatBytes(transformBlockFunc(lastBlock));
 		}
 
 		#endregion

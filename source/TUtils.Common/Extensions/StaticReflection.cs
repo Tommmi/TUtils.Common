@@ -18,13 +18,7 @@ namespace TUtils.Common.Extensions
 		public static string GetMemberName<T, TMemberType>(
 			Expression<Func<T, TMemberType>> expression)
 		{
-			if (expression == null)
-			{
-				throw new ArgumentException(
-					"The expression cannot be null.");
-			}
-
-			return GetMemberName(expression.Body);
+			return GetMemberName((Expression)expression);
 		}
 
 		public static string GetMemberName<T>(
@@ -38,13 +32,7 @@ namespace TUtils.Common.Extensions
 		public static string GetMemberName<T>(
 			Expression<Action<T>> expression)
 		{
-			if (expression == null)
-			{
-				throw new ArgumentException(
-					"The expression cannot be null.");
-			}
-
-			return GetMemberName(expression.Body);
+			return GetMemberName((Expression)expression);
 		}
 
 		public static string GetMemberName<T>(this Expression<Func<T>> staticMember)
@@ -52,66 +40,28 @@ namespace TUtils.Common.Extensions
 			return GetMemberName((Expression)staticMember);
 		}
 
-		private static string GetMemberName(
-			Expression expression)
+		private static string GetMemberName(Expression expression)
 		{
-			if (expression == null)
+			return expression switch
 			{
-				throw new ArgumentException(
-					"The expression cannot be null.");
-			}
-
-			var expression1 = expression as MemberExpression;
-			if (expression1 != null)
-			{
-				// Reference type property or field
-				var memberExpression =
-					expression1;
-				return memberExpression.Member.Name;
-			}
-
-			var callExpression = expression as MethodCallExpression;
-			if (callExpression != null)
-			{
-				// Reference type method
-				var methodCallExpression =
-					callExpression;
-				return methodCallExpression.Method.Name;
-			}
-
-			var unaryExpression1 = expression as UnaryExpression;
-			if (unaryExpression1 != null)
-			{
-				// Property, field of method returning value type
-				var unaryExpression = unaryExpression1;
-				return GetMemberName(unaryExpression);
-			}
-
-			var lambdaExpression1 = expression as LambdaExpression;
-			if (lambdaExpression1 != null)
-			{
-				// Property, field of method returning value type
-				var lambdaExpression = lambdaExpression1;
-				return GetMemberName(lambdaExpression.Body);
-			}
-
-
-			throw new ArgumentException("Invalid expression");
+				null => throw new ArgumentException("The expression cannot be null."),
+				MemberExpression member => member.Member.Name,
+				MethodCallExpression call => call.Method.Name,
+				UnaryExpression unary => GetConvertedMemberName(unary),
+				LambdaExpression lambda => GetMemberName(lambda.Body),
+				_ => throw new ArgumentException("Invalid expression")
+			};
 		}
 
-		private static string GetMemberName(
-			UnaryExpression unaryExpression)
+		private static string GetConvertedMemberName(UnaryExpression unaryExpression)
 		{
-			var operand = unaryExpression.Operand as MethodCallExpression;
-			if (operand != null)
+			Expression operand = unaryExpression.Operand;
+			if (operand is MethodCallExpression call)
 			{
-				var methodExpression =
-					operand;
-				return methodExpression.Method.Name;
+				return call.Method.Name;
 			}
 
-			return ((MemberExpression)unaryExpression.Operand)
-				.Member.Name;
+			return ((MemberExpression)operand).Member.Name;
 		}
 	}
 }

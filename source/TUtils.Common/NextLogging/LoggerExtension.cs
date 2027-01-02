@@ -10,7 +10,8 @@ namespace TUtils.Common.Logging
 {
 	public static class LoggerExtension
 	{
-        private static object _sync = new ();
+        private static readonly object SetupLock = new();
+        private static readonly TaskStorage<ICallerContext> CallerContextStorage = new(id: "TUtils-Logger");
         private static Func<ICallerContext> _createCallerContext;
 
         public static ILogger Log(this object loggingInstance, ICallerContext callContext)
@@ -19,93 +20,69 @@ namespace TUtils.Common.Logging
         }
         public static ILogger Log(this object loggingInstance)
         {
-            var storage = GetTaskStorage();
-
+            var storage = GetInitializedContextStorage();
             return storage.Value.LoggerFactory.Create(loggingInstance, storage.Value);
         }
 
-        private static TaskStorage<ICallerContext> GetTaskStorage()
+        private static TaskStorage<ICallerContext> GetInitializedContextStorage()
         {
-            var storage = new TaskStorage<ICallerContext>(id:"TUtils-Logger");
-
-            if(storage.Value == null)
+            if (CallerContextStorage.Value is null)
             {
-                if(_createCallerContext == null)
-                {
-                    throw new NullReferenceException("callContext");
-                }
-                storage.Value = _createCallerContext();
+                var createContextFunc = _createCallerContext ?? throw new NullReferenceException("callContext");
+                CallerContextStorage.Value = createContextFunc();
             }
 
-            return storage;
+            return CallerContextStorage;
         }
 
         public static void InitializeConsoleLogging(
-	        this object loggingInstance, 
-	        LogSeverityEnum minLogSeverityEnum, 
-	        CallerContextDto callerContextDto = null,
-	        bool writeToDebug = false)
+            this object loggingInstance,
+            LogSeverityEnum minLogSeverityEnum,
+            CallerContextDto callerContextDto = null,
+            bool writeToDebug = false)
         {
-            lock (_sync)
+            SetContextFactoryOnce(() =>
             {
-                if(_createCallerContext == null)
-                {
-                    _createCallerContext = () =>
-                    {
-                        var logWriter = new LogConsoleWriter(
-                            minSeverity: minLogSeverityEnum,
-                            namespacesWhiteList: ["*"],
-                            namespacesBlackList: [],
-                            writeToDebug: writeToDebug);
-                        return CreateCallersContent(callerContextDto, logWriter);
-                    };
-                }
-            }
+                var logWriter = new LogConsoleWriter(
+                    minSeverity: minLogSeverityEnum,
+                    namespacesWhiteList: ["*"],
+                    namespacesBlackList: [],
+                    writeToDebug: writeToDebug);
+                return CreateCallerContext(callerContextDto, logWriter);
+            });
         }
 
         public static void InitializeLog4NetLogging(this object loggingInstance, CallerContextDto callerContextDto = null)
         {
-            lock (_sync)
-            {
-                if (_createCallerContext == null)
-                {
-                    _createCallerContext = () =>
-                    {
-                        ILogWriter logWriter = new Log4NetWriter();
-                        return CreateCallersContent(callerContextDto, logWriter);
-                    };
-                }
-            }
+            SetContextFactoryOnce(() => CreateCallerContext(callerContextDto, new Log4NetWriter()));
         }
 
         public static void InitializeLog4IndividualLogging(
-	        this object loggingInstance, 
+            this object loggingInstance,
             ILogWriter individualLogWriter,
-	        CallerContextDto callerContextDto = null)
+            CallerContextDto callerContextDto = null)
         {
-	        lock (_sync)
-	        {
-		        if (_createCallerContext == null)
-		        {
-			        _createCallerContext = () =>
-			        {
-				        return CreateCallersContent(callerContextDto, individualLogWriter);
-			        };
-		        }
-	        }
+            SetContextFactoryOnce(() => CreateCallerContext(callerContextDto, individualLogWriter));
         }
 
-        private static ICallerContext CreateCallersContent(CallerContextDto callerContextDto, ILogWriter logWriter)
+        private static void SetContextFactoryOnce(Func<ICallerContext> createContextFunc)
         {
-            ITLog log = new TLog(logWriter: logWriter, isLoggingOfMethodNameActivated: false);
-            ILoggerFactory loggerFactory = new LoggerFactory(log: log);
-            ICallerContext callerContext = new CallerContext(loggerFactory: loggerFactory, callerContextDto: callerContextDto);
-            return callerContext;
+            lock (SetupLock)
+            {
+                _createCallerContext ??= createContextFunc;
+            }
+        }
+
+        private static ICallerContext CreateCallerContext(CallerContextDto callerContextDto, ILogWriter logWriter)
+        {
+            var log = new TLog(logWriter, isLoggingOfMethodNameActivated: false);
+            var loggerFactory = new LoggerFactory(log);
+            return new CallerContext(loggerFactory, callerContextDto);
         }
 
         public static void SetLoggingValue(this ILogger loggingInstance, string valueName, string value)
         {
-            GetTaskStorage().Value[valueName] = value;
+            GetInitializedContextStorage().Value[valueName] = value;
         }
     }
 }

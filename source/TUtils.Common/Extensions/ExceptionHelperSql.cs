@@ -5,21 +5,16 @@ namespace TUtils.Common.Extensions
 {
 	public static class ExceptionHelperSql
 	{
+		private const int DuplicateIndexKeyErrorNumber = 2601;
+
 		/// <summary>
-		/// Liefert true zurück, wenn die geg. exception oder eine innere
-		/// Exception auf eine verletzung eines Unique key Constraints hindeutet
+		/// Returns true when the first SQL exception in the chain reports a duplicate unique index key.
 		/// </summary>
-		/// <param name="ex"></param>
-		/// <returns></returns>
 		// ReSharper disable once UnusedMember.Global
 		public static bool HasSqlException_UniqueKeyViolation(Exception ex)
 		{
-			Exception e = ex.FindInnerException(typeof(SqlException));
-			SqlException es = (SqlException)e;
-			if (es?.Number == 2601)
-				return true;
-			return false;
+			var sqlException = (SqlException)ex.FindInnerException(typeof(SqlException));
+			return sqlException?.Number == DuplicateIndexKeyErrorNumber;
 		}
-
 	}
 }

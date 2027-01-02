@@ -313,100 +313,60 @@ namespace TUtils.Common.Extensions
 
 		public static string EnsureStringAsExcelField(this string text)
 		{
-			bool isEscape = false;
-			bool isStringField = false;
-
-			StringBuilder sb = new StringBuilder();
-
-			for(int i=0; i< text.Length; i++)
+			if (text.Length == 0)
 			{
-				char c = text[i];
-
-				if(i==0)
-				{
-					if (c == '\"')
-					{
-						isStringField = true;
-						sb.Append(c);
-						continue;
-					}
-				}
-
-
-				switch(c)
-				{
-					case '\"':
-						if(!isStringField)
-						{
-							sb.Insert(0, '\"');
-							isStringField = true;
-						}
-
-						if(isEscape)
-						{
-							sb.Append("\"\"");
-							isEscape = false;
-						}
-						else
-						{
-							isEscape = true;
-						}
-
-						if (i == text.Length - 1)
-						{
-							sb.Append('\"');
-						}
-
-						break;
-					case '\n':
-					case '\r':
-					case '\t':
-					case ';':
-						if (!isStringField)
-						{
-							sb.Insert(0, '\"');
-							isStringField = true;
-						}
-
-						if (isEscape)
-						{
-							sb.Append("\"\"");
-						}
-
-						sb.Append(c);
-						isEscape = false;
-
-						if (i == text.Length - 1)
-						{
-							sb.Append('\"');
-						}
-
-
-						break;
-					default:
-						if (isEscape)
-						{
-							sb.Append("\"\"");
-						}
-
-						sb.Append(c);
-						isEscape = false;
-
-						if(isStringField)
-						{
-							if (i == text.Length - 1)
-							{
-								sb.Append('\"');
-							}
-						}
-
-						break;
-				}
+				return text;
 			}
 
-			return sb.ToString();
-	    }
+			var field = new StringBuilder();
+			bool hasOpeningQuote = text[0] == '"';
+			if (hasOpeningQuote)
+			{
+				field.Append('"');
+			}
 
+			int contentStart = hasOpeningQuote ? 1 : 0;
+			AppendExcelFieldContent(field, text.AsSpan(contentStart), hasOpeningQuote);
+			return field.ToString();
+		}
+
+		private static void AppendExcelFieldContent(StringBuilder field, ReadOnlySpan<char> content, bool isQuoted)
+		{
+			bool hasPendingQuote = false;
+			foreach (char character in content)
+			{
+				if (!isQuoted && RequiresExcelFieldQuotes(character))
+				{
+					field.Insert(0, '"');
+					isQuoted = true;
+				}
+
+				if (hasPendingQuote)
+				{
+					field.Append("\"\"");
+				}
+
+				if (character == '"')
+				{
+					hasPendingQuote = !hasPendingQuote;
+					continue;
+				}
+
+				field.Append(character);
+				hasPendingQuote = false;
+			}
+
+			// A quote at the end can be the existing closing delimiter, not content to escape.
+			if (isQuoted && !content.IsEmpty)
+			{
+				field.Append('"');
+			}
+		}
+
+		private static bool RequiresExcelFieldQuotes(char character)
+		{
+			return character is '"' or '\n' or '\r' or '\t' or ';';
+		}
 
         public static T? DeserializeByTUtils<T>(this string json)
             => TSerializer.Deserialize<T>(json);

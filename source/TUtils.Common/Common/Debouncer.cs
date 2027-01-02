@@ -7,8 +7,8 @@ namespace TUtils.Common
 	public class Debouncer : IDebouncer
 	{
 		private readonly int _debounceTimeMs;
-		private readonly object _sync = new object();
-		private readonly Dictionary<object,DateTime> _elapseTimes = new Dictionary<object, DateTime>();
+		private readonly object _sync = new();
+		private readonly Dictionary<object, DateTime> _acceptAfterByChannel = new();
 
 		public Debouncer(int debounceTimeMs)
 		{
@@ -17,23 +17,24 @@ namespace TUtils.Common
 
 		bool IDebouncer.ShouldIgnore(object inputChannel)
 		{
-			if ( inputChannel == null)
-				throw new ArgumentException("761gdqk32r9rgh");
-			lock (_sync)
+			if (inputChannel is null)
 			{
-				DateTime elapseTime;
-				var now = DateTime.Now;
-				if (_elapseTimes.TryGetValue(inputChannel, out elapseTime))
-				{
-					if (now < elapseTime)
-						return true;
-				}
-
-				elapseTime = now.AddMilliseconds(_debounceTimeMs);
-				_elapseTimes[inputChannel] = elapseTime;
+				throw new ArgumentException("761gdqk32r9rgh");
 			}
 
-			return false;
+			lock (_sync)
+			{
+				DateTime now = DateTime.Now;
+				bool isDebouncing = _acceptAfterByChannel.TryGetValue(inputChannel, out DateTime acceptAfter)
+					&& now < acceptAfter;
+				if (isDebouncing)
+				{
+					return true;
+				}
+
+				_acceptAfterByChannel[inputChannel] = now.AddMilliseconds(_debounceTimeMs);
+				return false;
+			}
 		}
 	}
 }

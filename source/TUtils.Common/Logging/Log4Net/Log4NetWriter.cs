@@ -15,7 +15,7 @@ namespace TUtils.Common.Logging.Log4Net
 	{
 		#region fields
 
-		private readonly Dictionary<string, ILog> cachedLoggers = new Dictionary<string, ILog>();
+		private readonly Dictionary<string, ILog> _loggersByCategory = new Dictionary<string, ILog>();
 
 		#endregion
 
@@ -41,43 +41,62 @@ namespace TUtils.Common.Logging.Log4Net
 		{
 			lock (_syncObj)
 			{
-				ILog logger;
-				if (cachedLoggers == null)
-					throw new NullReferenceException("jdnf83gog3589");
-				if (!cachedLoggers.TryGetValue(category, out logger))
+				if (_loggersByCategory.TryGetValue(category, out ILog cachedLogger))
 				{
-					logger = LogManager.GetLogger(category);
-					if (category.IsNullOrEmpty())
-						throw new NullReferenceException("skfdjv83w487flwhef");
-					if (logger == null)
-						throw new NullReferenceException("js83tahdueks7eg");
-
-					cachedLoggers[category] = logger;
+					return cachedLogger;
 				}
+
+				ILog logger = LogManager.GetLogger(category);
+				if (category.IsNullOrEmpty())
+				{
+					throw new NullReferenceException("skfdjv83w487flwhef");
+				}
+
+				if (logger is null)
+				{
+					throw new NullReferenceException("js83tahdueks7eg");
+				}
+
+				_loggersByCategory[category] = logger;
 				return logger;
 			}
 		}
 
-		private bool GetLoggerCategoryAndSeverity(
-			Dictionary<Guid, ILogValue> logValues, 
-			out LogSeverityEnum severity,
-			out string category,
-			out ILog logger)
+		private bool TryGetLogTarget(
+			Dictionary<Guid, ILogValue> logValues,
+			out ILog logger,
+			out LogSeverityEnum severity)
 		{
 			logger = null;
 			severity = LogSeverityEnum.INFO;
-			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Namespace, out category))
+			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Namespace, out string category))
+			{
 				return false;
-			string severityText;
-			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Severity, out severityText))
-				return false;
+			}
 
-			if ( !Enum.TryParse(severityText,true,out severity))
+			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Severity, out string severityText))
+			{
 				return false;
+			}
+
+			if (!Enum.TryParse(severityText, ignoreCase: true, out severity))
+			{
+				return false;
+			}
+
 			logger = GetLogger(category);
-			if (logger == null)
-				return false;
-			return true;
+			return logger is not null;
+		}
+
+		private static bool IsSeverityEnabled(ILog logger, LogSeverityEnum severity)
+		{
+			return severity switch
+			{
+				LogSeverityEnum.ERROR => logger.IsErrorEnabled,
+				LogSeverityEnum.WARNING => logger.IsWarnEnabled,
+				LogSeverityEnum.INFO => logger.IsInfoEnabled,
+				_ => throw new ArgumentOutOfRangeException("jhsdf74873rn " + severity)
+			};
 		}
 
 		#endregion
@@ -86,65 +105,23 @@ namespace TUtils.Common.Logging.Log4Net
 
 		bool ILogWriter.IsActive(Dictionary<Guid, ILogValue> logValues)
 		{
-			string category;
-			LogSeverityEnum severity;
-			ILog logger;
-			if (!GetLoggerCategoryAndSeverity(
-				logValues,
-				out severity,
-				out category,
-				out logger))
-			{
-				return false;
-			}
-
-			switch (severity)
-			{
-				case LogSeverityEnum.ERROR:
-					return logger.IsErrorEnabled;
-				case LogSeverityEnum.WARNING:
-					return logger.IsWarnEnabled;
-				case LogSeverityEnum.INFO:
-					return logger.IsInfoEnabled;
-				default:
-					throw new ArgumentOutOfRangeException("jhsdf74873rn " + severity);
-			}
+			return TryGetLogTarget(logValues, out ILog logger, out LogSeverityEnum severity)
+				&& IsSeverityEnabled(logger, severity);
 		}
 
 		void ILogWriter.Write2LogFile(Dictionary<Guid, ILogValue> logValues)
 		{
-			string category;
-			LogSeverityEnum severity;
-			ILog logger;
-			if (!GetLoggerCategoryAndSeverity(
-				logValues,
-				out severity,
-				out category,
-				out logger))
+			if (!TryGetLogTarget(logValues, out ILog logger, out LogSeverityEnum severity))
 			{
 				return;
 			}
 
-			switch (severity)
+			if (!IsSeverityEnabled(logger, severity))
 			{
-				case LogSeverityEnum.ERROR:
-					if ( !logger.IsErrorEnabled )
-						return;
-					break;
-				case LogSeverityEnum.WARNING:
-					if (!logger.IsWarnEnabled)
-						return;
-					break;
-				case LogSeverityEnum.INFO:
-					if (!logger.IsInfoEnabled)
-						return;
-					break;
-				default:
-					throw new ArgumentOutOfRangeException("jhsdf74873rn " + severity);
+				return;
 			}
 
-			var text = GetLogTextInExcelStyle(logValues);
-
+			string text = GetLogTextInExcelStyle(logValues);
 			switch (severity)
 			{
 				case LogSeverityEnum.ERROR:

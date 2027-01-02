@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace TUtils.Common.Test
@@ -18,17 +19,16 @@ namespace TUtils.Common.Test
 		[TestMethod]
 		public void TestIndexedTupleSet2()
 		{
-			// Arrange: Create indexed table with composite index on first two items
 			var set = new IndexedTable<int, object, string>();
 			set.AddIndex(true, true, false); // Index on Item1 and Item2, not Item3
-			
-			// Act: Insert tuple with null value and search by composite key
-			set.Insert(new Tuple<int, object, string>(1, null, "hello world"));
-			var val = set.FindByItem1_2(1, null);
-			
-			// Assert: Verify correct retrieval
-			Assert.IsTrue(val.Count() == 1, "Should find exactly one matching tuple");
-			Assert.IsTrue(val.First().Item3 == "hello world", "Retrieved tuple should contain expected string value");
+			var nullKeyRow = Tuple.Create<int, object, string>(1, null, "hello world");
+			set.Insert(nullKeyRow);
+			set.Insert(Tuple.Create<int, object, string>(1, "set", "other row"));
+
+			CollectionAssert.AreEqual(new[] { nullKeyRow }, set.FindByItem1_2(1, null).ToArray());
+			CollectionAssert.AreEqual(new[] { nullKeyRow }, set.FindByItem2(null).ToArray());
+			Assert.IsTrue(set.Exists(1, null, "hello world"));
+			Assert.IsFalse(set.Exists(1, null, "other row"));
 		}
 
 		/// <summary>
@@ -125,6 +125,55 @@ namespace TUtils.Common.Test
 						$"Any remaining tuple should match both Item1={i} and Item2={j}");
 				}
 			}
+		}
+
+		[TestMethod]
+		public void BulkRemovalMatchesExplicitNullKeys()
+		{
+			var table = new IndexedTable<int, int?, string>();
+			var firstNullKeyRow = Tuple.Create<int, int?, string>(1, null, "C#");
+			var secondNullKeyRow = Tuple.Create<int, int?, string>(2, null, "SQL");
+			var nonNullKeyRow = Tuple.Create<int, int?, string>(1, 42, "SQL");
+			table.Insert(firstNullKeyRow);
+			table.Insert(secondNullKeyRow);
+			table.Insert(nonNullKeyRow);
+
+			table.RemoveAllMatchingItem1_2(1, null);
+			CollectionAssert.AreEquivalent(new[] { secondNullKeyRow, nonNullKeyRow }, table.GetAllRows().ToArray());
+
+			table.RemoveAllMatchingItem2(null);
+			CollectionAssert.AreEqual(new[] { nonNullKeyRow }, table.GetAllRows().ToArray());
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void RemovalDoesNotRetainUnusedIndexKeys(bool insertBeforeRemoval)
+		{
+			var table = new IndexedTable<int, object>();
+			table.AddIndex(useItem1ForIndex: true, useItem2ForIndex: true);
+			WeakReference indexKey = RemoveRowWithTransientKey(table, insertBeforeRemoval);
+
+			GC.Collect();
+			Assert.IsFalse(indexKey.IsAlive);
+			GC.KeepAlive(table);
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static WeakReference RemoveRowWithTransientKey(IndexedTable<int, object> table, bool insertBeforeRemoval)
+		{
+			var key = new object();
+			if (insertBeforeRemoval)
+			{
+				table.Insert(Tuple.Create(1, key));
+				table.RemoveAllMatchingItem2(key);
+			}
+			else
+			{
+				table.Remove(Tuple.Create(1, key));
+			}
+
+			return new WeakReference(key);
 		}
 	}
 }

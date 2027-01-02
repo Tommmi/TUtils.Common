@@ -8,47 +8,47 @@ namespace TUtils.Common.Security.Symmetric.AesCryptoServiceProvider
 {
 	public class SymmetricCrypt : ISymmetricCrypt
 	{
+		private const int BlockSizeInBits = 128;
+		private const int KeySizeInBits = 256;
 		private readonly Guid _publicId;
 		private readonly SymmetricSecret _secret;
-		private Aes _dataencrypt;
+		private Aes _cipher;
 
 		public SymmetricCrypt(SymmetricSecret secret)
 		{
 			_publicId = Guid.NewGuid();
-			_dataencrypt = Aes.Create();
-
-			//Block size : Gets or sets the block size, in bits, of the cryptographic operation.  
-			_dataencrypt.BlockSize = 128;
-			//KeySize: Gets or sets the size, in bits, of the secret key  
-			_dataencrypt.KeySize = 256;
-			//Padding: Gets or sets the padding mode used in the symmetric algorithm  
-			_dataencrypt.Padding = PaddingMode.PKCS7;
-			//Mode: Gets or sets the mode for operation of the symmetric algorithm  
-			_dataencrypt.Mode = CipherMode.CBC;
-
-			_dataencrypt.GenerateIV();
-
-			if (secret == null)
+			_cipher = CreateCipher();
+			if (secret is null)
 			{
-				_dataencrypt.GenerateKey();
-				_secret = new SymmetricSecret(_dataencrypt.Key);
+				_cipher.GenerateKey();
+				_secret = new SymmetricSecret(_cipher.Key);
 			}
 			else
 			{
 				_secret = secret;
-				_dataencrypt.Key = _secret.Key;
+				_cipher.Key = _secret.Key;
 			}
 		}
 
-		public SymmetricCrypt() : this(null)
+		public SymmetricCrypt() : this(secret: null)
 		{
+		}
 
+		private static Aes CreateCipher()
+		{
+			var cipher = Aes.Create();
+			cipher.BlockSize = BlockSizeInBits;
+			cipher.KeySize = KeySizeInBits;
+			cipher.Padding = PaddingMode.PKCS7;
+			cipher.Mode = CipherMode.CBC;
+			cipher.GenerateIV();
+			return cipher;
 		}
 
 		void IDisposable.Dispose()
 		{
-			_dataencrypt?.Dispose();
-			_dataencrypt = null;
+			_cipher?.Dispose();
+			_cipher = null;
 		}
 
 		Guid ISymmetricCrypt.PublicId => _publicId;
@@ -57,52 +57,37 @@ namespace TUtils.Common.Security.Symmetric.AesCryptoServiceProvider
 
 		EncryptedData ISymmetricCrypt.Encrypt(PlainData plainData)
 		{
-			var bytes = plainData.Data;
-			_dataencrypt.GenerateIV();
-			using (var encryptor = _dataencrypt.CreateEncryptor(_secret.Key, _dataencrypt.IV))
-			using (MemoryStream msEncrypt = new MemoryStream())
-			{
-				using (CryptoStream csEncrypt = new CryptoStream(msEncrypt, encryptor, CryptoStreamMode.Write))
-				{
-					csEncrypt.Write(bytes, 0, bytes.Length);
-					csEncrypt.FlushFinalBlock();
-					return new EncryptedData(msEncrypt.ToArray(), _dataencrypt.IV);
-				}
-			}
+			byte[] plaintext = plainData.Data;
+			_cipher.GenerateIV();
+			using var encryptor = _cipher.CreateEncryptor(_secret.Key, _cipher.IV);
+			using var ciphertext = new MemoryStream();
+			using var encryptingStream = new CryptoStream(ciphertext, encryptor, CryptoStreamMode.Write);
+			encryptingStream.Write(plaintext, 0, plaintext.Length);
+			encryptingStream.FlushFinalBlock();
+			return new EncryptedData(ciphertext.ToArray(), _cipher.IV);
 		}
 
 		EncryptedText ISymmetricCrypt.Encrypt(PlainText plainText)
 		{
-			var encryptedData = (this as ISymmetricCrypt).Encrypt(new PlainData(plainText.AsUTF8EncodedByteArray()));
-			return new EncryptedText(
-				encryptedData.Data,
-				encryptedData.IV);
+			EncryptedData encryptedData = ((ISymmetricCrypt)this).Encrypt(new PlainData(plainText.AsUTF8EncodedByteArray()));
+			return new EncryptedText(encryptedData.Data, encryptedData.IV);
 		}
 
 		PlainText ISymmetricCrypt.Decrypt(EncryptedText encryptedText)
 		{
-			return new PlainText(
-				(this as ISymmetricCrypt)
-					.Decrypt(new EncryptedData(encryptedText.Data, encryptedText.IV))
-					.Data
-					.ToStringFromUTF8CodedByteArray());
+			var encryptedData = new EncryptedData(encryptedText.Data, encryptedText.IV);
+			PlainData plaintext = ((ISymmetricCrypt)this).Decrypt(encryptedData);
+			return new PlainText(plaintext.Data.ToStringFromUTF8CodedByteArray());
 		}
 
 		PlainData ISymmetricCrypt.Decrypt(EncryptedData encryptedData)
 		{
-			//Creates a symmetric AES encryptor object using the current key and initialization vector (IV).  
-			using (var decryptor = _dataencrypt.CreateDecryptor(_secret.Key, encryptedData.IV))
-			using (MemoryStream msDecrypt = new MemoryStream(encryptedData.Data))
-			{
-				using (CryptoStream csDecrypt = new CryptoStream(msDecrypt, decryptor, CryptoStreamMode.Read))
-				{
-					using (MemoryStream srDecrypt = new MemoryStream())
-					{
-						csDecrypt.CopyTo(srDecrypt);
-						return new PlainData(srDecrypt.ToArray());
-					}
-				}
-			}
+			using var decryptor = _cipher.CreateDecryptor(_secret.Key, encryptedData.IV);
+			using var ciphertext = new MemoryStream(encryptedData.Data);
+			using var decryptingStream = new CryptoStream(ciphertext, decryptor, CryptoStreamMode.Read);
+			using var plaintext = new MemoryStream();
+			decryptingStream.CopyTo(plaintext);
+			return new PlainData(plaintext.ToArray());
 		}
 	}
 }

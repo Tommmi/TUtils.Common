@@ -25,19 +25,94 @@ described here.
 | `TFilePath` | File path manipulation, parsing, and file operation helpers |
 | `CommandLineArgs` | Typed command-line arguments and generated usage text |
 | `TSemaphore` | Wrapper around `SemaphoreSlim` |
-| `AsyncEvent`, `AsyncEvent<TResult>` | Awaitable events with optional result values |
+| [`AsyncEvent`, `AsyncEvent<TResult>`](#asyncevent) | Awaitable broadcast signals, with or without a result |
 | `AsyncThreadStarter` | Thread startup with async and cancellation support |
 | `TThreadStorage<T>` | Thread-bound object storage |
+| [`[IndexedTable<TRow>]`](#typed-indexed-table-generator) | Generates typed tables, lookups, and reusable filters from a row type |
 | `IndexedTable<T1, T2>` and higher arities | Collections indexed by multiple keys |
 | `ICertificateProvider`, `CertificateProvider` | RSA certificate loading from files, Base64, or the Windows certificate store |
 | `ISymmetricCryptProvider`, `AesGcmCryptProvider` | Authenticated AES-256-GCM encryption for text and binary data |
 | `IUniqueTimeStampCreator`, `UniqueTimeStampCreator` | Thread-safe unique timestamp generation |
 | `ISystemTimeProvider`, `SystemTimeProvider` | System time abstraction for testing |
 | `IDebouncer`, `Debouncer` | Signal debouncing |
-| `IDIContainer` | Dependency injection container abstraction |
-| `ILazy<T>`, `Lazy<T>` | Lazy loading with DI container integration |
-| `ITransactionService` | Transaction management abstraction |
 | `AssemblyLib` | Assembly search and reflection utilities |
+
+## Typed indexed table generator
+
+Indexed tables use dictionary lookups to find rows in memory. They build
+single-column and multi-column indexes on demand.
+
+### Set up a generated table
+
+1. [Install `TUtils2.Common`](#installation) in your .NET 10 project and import
+   `TUtils.Common`. The package includes the source generator; no separate
+   analyzer reference is needed.
+2. Define a row type with at least one public, readable instance property. These
+   properties become the columns. An immutable record is a good fit.
+3. Add `[IndexedTable<TRow>]` to a top-level, non-generic, non-static `partial`
+   class. The class can be empty. At build time, the generator adds the table
+   methods and a filter in the same namespace: `ClientAdressTable` gets
+   `ClientAdressFilter`.
+
+To try the generated API, paste this example into `Program.cs` of a .NET 10
+console project with the package installed and run `dotnet run`.
+
+```csharp
+#nullable enable
+using System;
+using TUtils.Common;
+
+var table = new ClientAdressTable();
+var address = new Town("Berlin", "Main Street", "5", "10115");
+table.Insert(new ClientAdressLine("Anna", "Meyer", address));
+table.Insert(new ClientAdressLine("Ben", "Meyer", null));
+
+var filter = ClientAdressFilter.ByVorname("Anna").AndNachname("Meyer");
+foreach (ClientAdressLine line in table.Find(filter))
+{
+    Console.WriteLine($"{line.Vorname} {line.Nachname}"); // Anna Meyer
+}
+
+int removedCount = table.RemoveWhere(filter);
+Console.WriteLine(removedCount); // 1
+
+public sealed record Town(string City, string Street, string HouseNumber, string PostalCode);
+public sealed record ClientAdressLine(string Vorname, string Nachname, Town? City);
+
+[IndexedTable<ClientAdressLine>]
+public sealed partial class ClientAdressTable { }
+```
+
+### Look up and update rows
+
+`FindByVorname("Anna")` is the shortcut for a single column. `By...` starts an
+immutable filter and `And...` returns a new filter with another equality condition.
+Each column can appear once. An omitted column is ignored; `ByCity(null)` matches
+only rows whose `City` is null. A non-null `Town` is compared as a whole record.
+
+The values of all columns form the row key. Each column uses its own default
+equality comparer; the equality or reference identity of `TRow` does not matter.
+`Insert` throws `InvalidOperationException` if that key already exists. `Upsert`
+inserts a missing key or replaces the row stored under the same key. Different
+column values form a different key; to change an existing key, remove the old row
+first. `Remove` matches the full key, even when passed a different row instance.
+
+`RemoveWhere` returns the number of removed rows. `GetAllRows` and the lookups
+return snapshots. Do not change the columns of a stored row; use immutable
+column values so that keys keep their equality and hash codes while indexed.
+
+A combined lookup covering all columns uses the row key directly. Other lookups
+build an index on first use and reuse it regardless of the order or values of
+their conditions. Inserting or removing rows maintains all built indexes, and
+empty key buckets are removed. Different column combinations use separate
+indexes. `Clear` drops both the rows and their indexes.
+
+### Thread safety
+
+A generated table instance is **not thread-safe**. If multiple threads share an
+instance, use the same external lock for every access, including `Find` and
+`FindBy...`: the first lookup can build an index. You can enumerate a returned
+snapshot after releasing the lock, but the row objects themselves are not copied.
 
 ## State machine source generator
 
@@ -159,36 +234,209 @@ Give each machine its own context instance.
 
 ## Logging with extension methods
 
-Initialize logging before calling `Log()`. The first initialization selects the backend.
-Use `LogInfo`, `LogWarn`, and `LogError` for informational messages, warnings, and errors.
-Set context values before starting child tasks to include the values in their log entries:
+Initialize a logging backend once at application startup, before the first call to `Log()`.
+The first initialization wins; the object used for initialization does not restrict which
+objects can log. The following examples use separate programs so each can select its own
+backend.
+
+### Write console logs with named fields
+
+Use `this.Log()` in an instance method or `component.Log()` from outside it. With
+`LogSeverityEnum.INFO`, the console backend writes all three levels. `WARNING` omits
+information entries, and `ERROR` writes only errors.
+
+```csharp
+using TUtils.Common.Logging;
+using TUtils.Common.Logging.Common;
+
+var importer = new Importer();
+importer.InitializeConsoleLogging(LogSeverityEnum.INFO);
+importer.Run(batchId: "batch-42", itemCount: 0);
+
+sealed class Importer
+{
+    public void Run(string batchId, int itemCount)
+    {
+        this.Log().LogInfo(map: () => new { message = "Import started", batchId, itemCount });
+
+        if (itemCount == 0)
+            this.Log().LogWarn(map: () => new { message = "Batch contains no items", batchId });
+    }
+}
+```
+
+Each property from `map` becomes a named field for that entry. Values are rendered as text;
+the built-in console backend prints semicolon-separated columns, not JSON. Pass
+`writeToDebug: true` to `InitializeConsoleLogging` to use Debug output instead in a Debug
+build. Keep the mapping expression inexpensive and do not include passwords, tokens, or keys.
+
+### Carry request context into child tasks
+
+Use `SetLoggingValue` for fields that belong on multiple entries, such as a request ID.
+Set them before starting child work. `Log()` in the child task picks up the same caller
+context, including the generated `CorrelationId`.
 
 ```csharp
 using System.Threading.Tasks;
 using TUtils.Common.Logging;
 using TUtils.Common.Logging.Common;
 
-var component = new object();
-component.InitializeConsoleLogging(LogSeverityEnum.INFO);
+var app = new object();
+app.InitializeConsoleLogging(LogSeverityEnum.INFO);
 
-var logger = component.Log();
-logger.SetLoggingValue("sessionId", "abc123");
-logger.LogInfo(map: () => new { message = "Started" });
-logger.LogWarn(map: () => new { message = "Check the input" });
+this.Log().SetLoggingValue("requestId", "req-42");
+this.Log().LogInfo(map: () => new { message = "Request received" });
 
 await Task.Run(() =>
 {
-    component.Log().LogInfo(map: () => new { message = "Background task executed" });
+    this.Log().LogInfo(map: () => new { message = "Request processed", records = 3 });
 });
 ```
 
-For log4net, configure it for the application and call `InitializeLog4NetLogging()` instead.
-To log an exception, use `logger.LogError(e: exception)`.
+Both entries include `requestId=req-42`; only the second includes `records=3`. Child
+tasks that inherit an initialized context share its values, not a private copy. Use
+per-entry `map` fields for values that differ between concurrent operations. If you need
+isolated contexts, pass a separate `ICallerContext` to `component.Log(context)` for each
+operation.
+
+### Log async failures without changing the outcome
+
+Pass the exception as `e:` to `LogError` to include its details. Log where you can add
+diagnostic context, then use `throw;` if the caller still needs to handle the failure.
+
+```csharp
+using System;
+using System.Threading.Tasks;
+using TUtils.Common.Logging;
+using TUtils.Common.Logging.Common;
+
+var app = new object();
+app.InitializeConsoleLogging(LogSeverityEnum.INFO);
+
+Console.WriteLine(await LoadAsync(() => Task.FromResult(12)));
+try
+{
+    await LoadAsync(() => Task.FromException<int>(new InvalidOperationException("Source unavailable")));
+}
+catch (InvalidOperationException)
+{
+    Console.WriteLine("The caller can still handle the failure.");
+}
+
+async Task<int> LoadAsync(Func<Task<int>> load)
+{
+    try
+    {
+        return await load();
+    }
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        this.Log().LogError(map: () => new { operation = "Load records" }, e: e);
+        throw;
+    }
+}
+```
 
 `LogExceptions()` is not a transparent replacement for `await`: its fault-only continuation
-is canceled when the original task succeeds, so the returned task is canceled rather than
-returning the successful result. Use ordinary `await` (and log in a `catch` if needed)
-when you need to preserve the task's result or status.
+is canceled even when the original task succeeds. Use ordinary `await` with `catch` as above
+to preserve successful results, cancellation, and exceptions.
+
+### Route entries through log4net
+
+To use log4net appenders and levels, select that backend instead of the built-in console
+backend. For example, put this in `App.config` for a console application:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <configSections>
+    <section name="log4net" type="log4net.Config.Log4NetConfigurationSectionHandler, log4net" />
+  </configSections>
+  <log4net>
+    <appender name="Console" type="log4net.Appender.ConsoleAppender">
+      <layout type="log4net.Layout.PatternLayout">
+        <conversionPattern value="%level %message%newline" />
+      </layout>
+    </appender>
+    <root>
+      <level value="INFO" />
+      <appender-ref ref="Console" />
+    </root>
+  </log4net>
+</configuration>
+```
+
+```csharp
+using TUtils.Common.Logging;
+
+var app = new object();
+app.InitializeLog4NetLogging();
+app.Log().LogInfo(map: () => new { message = "Sent through log4net" });
+```
+
+Change the appender or level in the log4net configuration without changing calls to `Log()`.
+
+### Supply your own log writer
+
+`InitializeLog4IndividualLogging` accepts an `ILogWriter`. Its `IsActive` method receives
+filterable fields such as severity and namespace; `Write2LogFile` receives the full entry.
+For example, this writer outputs one JSON object per entry:
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using TUtils.Common.Logging;
+using TUtils.Common.Logging.Common;
+
+var app = new object();
+app.InitializeLog4IndividualLogging(new JsonConsoleWriter());
+app.Log().LogInfo(map: () => new { message = "Import finished", records = 12 });
+
+sealed class JsonConsoleWriter : ILogWriter
+{
+    public bool IsActive(Dictionary<Guid, ILogValue> logValues) => true;
+
+    public void Write2LogFile(Dictionary<Guid, ILogValue> logValues)
+    {
+        var fields = logValues.Values.ToDictionary(value => value.Key.ElementName, value => value.Value);
+        Console.WriteLine(JsonSerializer.Serialize(fields));
+    }
+}
+```
+
+## AsyncEvent
+
+Use `AsyncEvent` to wake multiple asynchronous waiters, or `AsyncEvent<TResult>` to
+deliver the same result to all of them. `WaitAsync()` registers a wait immediately,
+even if you await the task later. `Rise()` or `Rise(value)` completes the waits that
+are registered at that point. **Signals are not buffered:** if nobody is waiting
+when you call `Rise()`, the next `WaitAsync()` still needs a new signal.
+
+```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using TUtils.Common.Async;
+
+using var ready = new AsyncEvent(cancellationToken: null);
+Task firstWait = ready.WaitAsync();
+Task secondWait = ready.WaitAsync();
+ready.Rise();
+await Task.WhenAll(firstWait, secondWait);
+
+using var published = new AsyncEvent<int>(CancellationToken.None);
+Task<int> firstResult = published.WaitAsync();
+Task<int> secondResult = published.WaitAsync();
+published.Rise(42);
+int[] results = await Task.WhenAll(firstResult, secondResult); // Both values are 42.
+```
+
+In both variants, canceling the constructor token cancels the waits still
+registered on the event. If the token is already canceled when you call
+`WaitAsync()`, the call throws `OperationCanceledException` before returning a
+task. `Dispose()` cancels the remaining registered waits, even without a token;
+subsequent calls to `WaitAsync()` throw `ObjectDisposedException`.
 
 ## Cryptographic utilities
 

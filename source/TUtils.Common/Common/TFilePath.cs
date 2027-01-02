@@ -22,6 +22,9 @@ namespace TUtils.Common
 	// ReSharper disable once InconsistentNaming
 	public class TFilePath
 	{
+		private static readonly char[] _directorySeparators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
+		private readonly string _pathPrefix = string.Empty;
+
 		#region private
 
 		#region private static
@@ -92,82 +95,52 @@ namespace TUtils.Common
 		}
 
 		/// <summary>
-		/// Copies the file "sourcePath" to destination file "sdestPath".
-		/// If "overWrite" == true, overwrites destination, if it exists allready.
-		/// Overwrites destination even if it is write-protected !
+		/// Copies a file and optionally replaces the destination, even when it is read-only.
 		/// </summary>
-		/// <param name="sourcePath">path to source file</param>
-		/// <param name="destPath">
-		/// 
+		/// <param name="sourcePath">The source file path.</param>
+		/// <param name="destPath">The destination file path.</param>
+		/// <param name="overWrite">Whether to replace an existing destination.</param>
+		/// <param name="ignoreWriteProtection">
+		/// Whether to clear the destination's read-only flag when overwriting.
 		/// </param>
-		/// <param name="overWrite"></param>
-		/// <param name="ignoreWriteProtection"></param>
 		public static void CopyFile(string sourcePath, string destPath, bool overWrite, bool ignoreWriteProtection)
 		{
 			// ReSharper disable once IntroduceOptionalParameters.Global
-			CopyFile(sourcePath, destPath, overWrite, ignoreWriteProtection, ignoreMissingSource:false);
+			CopyFile(sourcePath, destPath, overWrite, ignoreWriteProtection, ignoreMissingSource: false);
 		}
 
 		/// <summary>
-		/// Copies the file "sourcePath" to destination file "sdestPath".
-		/// If "overWrite" == true, overwrites destination, if it exists allready.
-		/// Overwrites destination even if it is write-protected !
+		/// Copies a file and optionally replaces the destination, even when it is read-only.
 		/// </summary>
-		/// <param name="sourcePath">path to source file</param>
-		/// <param name="destPath">
-		/// 
+		/// <remarks>
+		/// Source and destination are validated before copying. Paths through reparse points are rejected.
+		/// An existing destination is replaced only after the new copy is complete.
+		/// </remarks>
+		/// <param name="sourcePath">The source file path.</param>
+		/// <param name="destPath">The destination file path.</param>
+		/// <param name="overWrite">Whether to replace an existing destination.</param>
+		/// <param name="ignoreWriteProtection">
+		/// Whether to clear the destination's read-only flag when overwriting.
 		/// </param>
-		/// <param name="overWrite"></param>
-		/// <param name="ignoreWriteProtection"></param>
-		/// <param name="ignoreMissingSource"></param>
+		/// <param name="ignoreMissingSource">Whether to skip copying when the source file does not exist.</param>
 		// ReSharper disable once MemberCanBePrivate.Global
-		public static void CopyFile(string sourcePath, string destPath, bool overWrite, bool ignoreWriteProtection, bool ignoreMissingSource)
+		public static void CopyFile(
+			string sourcePath,
+			string destPath,
+			bool overWrite,
+			bool ignoreWriteProtection,
+			bool ignoreMissingSource)
 		{
-			try
-			{
-
-				if (!File.Exists(sourcePath))
-				{
-					// Source directory is missing...
-					if (ignoreMissingSource)
-					{
-						// leave and ignore...
-						return;
-					}
-					else
-					{
-						// throw exception...
-						throw new FileNotFoundException($"Source file not found: {sourcePath}");
-					}
-				}
-
-				if (File.Exists(destPath) && overWrite)
-				{
-					DeleteFile(destPath);
-				}
-
-				File.Copy(sourcePath, destPath!);
-
-			}
-			catch(Exception e)
-			{
-				if (ignoreWriteProtection)
-				{
-					var fileInfo = new FileInfo(destPath!);
-					// delete read only flag
-					fileInfo.Attributes = fileInfo.Attributes & ~FileAttributes.ReadOnly;
-					CopyFile(sourcePath, destPath, overWrite, false, ignoreMissingSource);
-				}
-				else
-				{
-					throw new ApplicationException(e.Message, e);
-				}
-			}
+			var policy = new FileSystemCopy.Policy(
+				Overwrite: overWrite,
+				IgnoreWriteProtection: ignoreWriteProtection,
+				IgnoreMissingSource: ignoreMissingSource);
+			FileSystemCopy.CopyFile(sourcePath, destPath, policy);
 		}
 
 		/// <summary>
 		/// Copies the content of the folder sourceDir to the folder destDir.
-		/// Ensures that destination folder exists.
+		/// Creates the destination folder if the source exists and validation succeeds.
 		/// </summary>
 		/// <param name="sourceDir">path to source folder (with or without terminationg "\"</param>
 		/// <param name="destDir">
@@ -178,13 +151,18 @@ namespace TUtils.Common
 		public static void CopyDirectory(string sourceDir, string destDir, bool overWrite, bool ignoreWriteProtection)
 		{
 			// ReSharper disable once IntroduceOptionalParameters.Global
-			CopyDirectory(sourceDir, destDir, overWrite, ignoreWriteProtection, ignoreMissingSource:false);
+			CopyDirectory(sourceDir, destDir, overWrite, ignoreWriteProtection, ignoreMissingSource: false);
 		}
 
 		/// <summary>
 		/// Copies the content of the folder sourceDir to the folder destDir.
-		/// Ensures that destination folder exists.
+		/// Creates the destination folder if the source exists and validation succeeds.
 		/// </summary>
+		/// <remarks>
+		/// The destination must not be the source or a directory inside it.
+		/// Existing path conflicts and reparse points are rejected before copying.
+		/// Copying is not transactional; later I/O errors can still leave a partial copy.
+		/// </remarks>
 		/// <param name="sourceDir">path to source folder (with or without terminationg "\"</param>
 		/// <param name="destDir">
 		/// This directory will be created, if it doesn't exist
@@ -192,11 +170,14 @@ namespace TUtils.Common
 		/// <param name="overWrite"></param>
 		/// <param name="ignoreWriteProtection"></param>
 		/// <param name="ignoreMissingSource"></param>
-		public static void CopyDirectory(string sourceDir, string destDir, bool overWrite, bool ignoreWriteProtection, bool ignoreMissingSource)
+		public static void CopyDirectory(
+			string sourceDir,
+			string destDir,
+			bool overWrite,
+			bool ignoreWriteProtection,
+			bool ignoreMissingSource)
 		{
-			if (!Directory.Exists(destDir))
-				Directory.CreateDirectory(destDir!);
-			RecursiveCopyFiles(sourceDir, destDir, true, overWrite, ignoreWriteProtection, ignoreMissingSource);
+			RecursiveCopyFiles(sourceDir, destDir, fRecursive: true, overWrite, ignoreWriteProtection, ignoreMissingSource);
 		}
 
 		public static string Combine(string path1, string path2)
@@ -205,9 +186,11 @@ namespace TUtils.Common
 		}
 
 		/// <summary>
-		/// Compares to normalized paths, containing wildcards.
+		/// Compares path patterns lexically, without resolving them against the current directory.
 		/// </summary>
 		/// <remarks>
+		/// Roots must match. A wildcard matches one segment; Windows comparisons ignore case.
+		///
 		/// \section1\section2.extension (allowed)
 		/// \section1\section2 (allowed)
 		/// \section1\*.extension (not allowed)
@@ -220,49 +203,67 @@ namespace TUtils.Common
 		/// <returns></returns>
 		public static PathCompareResult ComparePaths(string path1, string path2)
 		{
-			bool path1MustBeSubset = false;
-			bool path2MustBeSubset = false;
+			ArgumentNullException.ThrowIfNull(path1);
+			ArgumentNullException.ThrowIfNull(path2);
 
-			var splitsPath1 = path1.Split('\\').Where(split => !split.IsNullOrEmpty()).ToList();
-			var splitsPath2 = path2.Split('\\').Where(split => !split.IsNullOrEmpty()).ToList();
-
-			int count1 = splitsPath1.Count;
-			int count2 = splitsPath2.Count;
-
-			if ( count1 > count2 )
-				path1MustBeSubset = true;
-			else if (count1 < count2)
-				path2MustBeSubset = true;
-
-			for (int i = 0; i < count1 && i < count2; i++)
+			StringComparison comparison = OperatingSystem.IsWindows()
+				? StringComparison.OrdinalIgnoreCase
+				: StringComparison.Ordinal;
+			string firstRoot = Path.GetPathRoot(path1) ?? string.Empty;
+			string secondRoot = Path.GetPathRoot(path2) ?? string.Empty;
+			if (!string.Equals(firstRoot, secondRoot, comparison))
 			{
-				if (splitsPath1[i] != splitsPath2[i])
-				{
-					if (splitsPath1[i] == "*")
-					{
-						path2MustBeSubset = true;
-					}
-					else if (splitsPath2[i] == "*")
-					{
-						path1MustBeSubset = true;
-					}
-					else
-					{
-						// paths are different
-						return PathCompareResult.Else;
-					}
-				}
+				return PathCompareResult.Else;
 			}
 
-			if (path1MustBeSubset && path2MustBeSubset)
-				return PathCompareResult.Else;
+			return ComparePathSegments(GetPathSegments(path1), GetPathSegments(path2), comparison);
+		}
 
-			if (path1MustBeSubset)
-				return PathCompareResult.Path1IsSubset;
-			else if (path2MustBeSubset)
-				return PathCompareResult.Path2IsSubset;
-			else
-				return PathCompareResult.Equal;
+		private static string[] GetPathSegments(string path)
+		{
+			int rootLength = Path.GetPathRoot(path.AsSpan()).Length;
+			return path[rootLength..].Split(_directorySeparators, StringSplitOptions.RemoveEmptyEntries);
+		}
+
+		private static PathCompareResult ComparePathSegments(
+			string[] firstSegments,
+			string[] secondSegments,
+			StringComparison comparison)
+		{
+			bool firstIsMoreSpecific = firstSegments.Length > secondSegments.Length;
+			bool secondIsMoreSpecific = secondSegments.Length > firstSegments.Length;
+			int sharedDepth = Math.Min(firstSegments.Length, secondSegments.Length);
+			for (int i = 0; i < sharedDepth; i++)
+			{
+				string firstSegment = firstSegments[i];
+				string secondSegment = secondSegments[i];
+				if (string.Equals(firstSegment, secondSegment, comparison))
+				{
+					continue;
+				}
+
+				if (firstSegment == "*")
+				{
+					secondIsMoreSpecific = true;
+					continue;
+				}
+
+				if (secondSegment == "*")
+				{
+					firstIsMoreSpecific = true;
+					continue;
+				}
+
+				return PathCompareResult.Else;
+			}
+
+			return (firstIsMoreSpecific, secondIsMoreSpecific) switch
+			{
+				(true, false) => PathCompareResult.Path1IsSubset,
+				(false, true) => PathCompareResult.Path2IsSubset,
+				(false, false) => PathCompareResult.Equal,
+				_ => PathCompareResult.Else
+			};
 		}
 
 		/// <summary>
@@ -296,54 +297,61 @@ namespace TUtils.Common
 		}
 
 		/// <summary>
-		/// calls given delegate method for each subfile und subfolder.
+		/// Visits the files and subdirectories of the given directory.
 		/// </summary>
 		/// <param name="dirPath">path to parent folder</param>
 		/// <param name="handler"></param>
-		/// <param name="topLevelFilesFirst">
-		/// false: begin with the leafs of the folder tree first
-		/// </param>
+		/// <param name="topLevelFilesFirst">Whether to visit parent directories before their contents.</param>
 		/// <returns>false, if iteration was canceled when handler method returned false</returns>
 		public static bool Do4EachFileAndDirectory(
 			string dirPath,
 			OnFileOrDirectoryMethod handler,
-			bool topLevelFilesFirst
-			)
+			bool topLevelFilesFirst)
 		{
-			for (var step = 0; step < 2; step++)
+			if (topLevelFilesFirst)
 			{
-				if (topLevelFilesFirst && step == 0 || !topLevelFilesFirst && step == 1)
+				return VisitFiles(dirPath, handler)
+					&& VisitSubdirectories(dirPath, handler, topLevelFilesFirst);
+			}
+
+			return VisitSubdirectories(dirPath, handler, topLevelFilesFirst)
+				&& VisitFiles(dirPath, handler);
+		}
+
+		private static bool VisitFiles(string directoryPath, OnFileOrDirectoryMethod visitFunc)
+		{
+			return Directory.GetFiles(directoryPath).All(path => visitFunc(isFile: true, path));
+		}
+
+		private static bool VisitSubdirectories(
+			string directoryPath,
+			OnFileOrDirectoryMethod visitFunc,
+			bool visitParentsFirst)
+		{
+			foreach (string subdirectoryPath in Directory.GetDirectories(directoryPath))
+			{
+				if (!VisitSubdirectory(subdirectoryPath, visitFunc, visitParentsFirst))
 				{
-					string[] filePaths = Directory.GetFiles(dirPath);
-					if (filePaths.Any(filePath => !handler(true, filePath)))
-					{
-						return false;
-					}
-				}
-				else
-				{
-					string[] subDirs = Directory.GetDirectories(dirPath);
-					foreach (string subDir in subDirs)
-					{
-						if (topLevelFilesFirst)
-						{
-							if (!handler(false, AppendSeperator(subDir)))
-								return false;
-							if (!Do4EachFileAndDirectory(subDir, handler, topLevelFilesFirst:true))
-								return false;
-						}
-						else
-						{
-							if (!Do4EachFileAndDirectory(subDir, handler, topLevelFilesFirst:false))
-								return false;
-							if (!handler(false, AppendSeperator(subDir)))
-								return false;
-						}
-					}
+					return false;
 				}
 			}
 
 			return true;
+		}
+
+		private static bool VisitSubdirectory(
+			string directoryPath,
+			OnFileOrDirectoryMethod visitFunc,
+			bool visitParentsFirst)
+		{
+			if (visitParentsFirst)
+			{
+				return visitFunc(isFile: false, AppendSeperator(directoryPath))
+					&& Do4EachFileAndDirectory(directoryPath, visitFunc, topLevelFilesFirst: true);
+			}
+
+			return Do4EachFileAndDirectory(directoryPath, visitFunc, topLevelFilesFirst: false)
+				&& visitFunc(isFile: false, AppendSeperator(directoryPath));
 		}
 
 		/// <summary>
@@ -456,32 +464,22 @@ namespace TUtils.Common
 
 
 		/// <summary>
-		/// converts file path to a normalized comparable full path.<br/>
-		/// "\A\b\C.txt" ==> "\a\b\c.txt"<br/>
-		/// "\A\b\..\B\c.txt" ==> "\a\b\c.txt"<br/>
+		/// Resolves a file path to a full path without forcing its spelling to lowercase.
 		/// </summary>
-		/// <param name="filePath"></param>
-		/// <returns></returns>
+		/// <remarks>Uses the current directory for relative paths and does not resolve symbolic links.</remarks>
+		/// <param name="filePath">The path to normalize.</param>
 		public static string NormalizeFilePath(string filePath)
 		{
-			return Path.GetFullPath(filePath).ToLower();
+			return Path.GetFullPath(filePath);
 		}
 
 		/// <summary>
-		/// converts folder path to a normalized comparable full path.<br/>
-		/// "\A\b\C"      ==> "\a\b\c"<br/>
-		/// "\A\b\C\"     ==> "\a\b\c"<br/>
-		/// "\A\b\..\B\c" ==> "\a\b\c"<br/>
+		/// Resolves a directory path to a full path and trims the trailing separator, except at the root.
 		/// </summary>
-		/// <param name="folderPath"></param>
-		/// <returns></returns>
+		/// <param name="folderPath">The path to normalize.</param>
 		public static string NormalizeFolderPath(string folderPath)
 		{
-			folderPath = NormalizeFilePath(folderPath);
-			int len = folderPath.Length;
-			if (folderPath.Substring(len - 1, 1) == "\\")
-				folderPath = folderPath.Substring(0, len - 1);
-			return folderPath;
+			return Path.TrimEndingDirectorySeparator(NormalizeFilePath(folderPath));
 		}
 
 		/// <summary>
@@ -514,7 +512,8 @@ namespace TUtils.Common
 		}
 
 		/// <summary>
-		/// Copies the content of the given folder sourceDir to the given folder destDir.
+		/// Copies the contents of sourceDir to destDir, optionally including subdirectories.
+		/// Creates the destination folder if the source exists and validation succeeds.
 		/// </summary>
 		/// <param name="sourceDir"></param>
 		/// <param name="destDir"></param>
@@ -523,76 +522,19 @@ namespace TUtils.Common
 		/// <param name="ignoreWriteProtection"></param>
 		/// <param name="ignoreMissingSource"></param>
 		// ReSharper disable once MemberCanBePrivate.Global
-		public static void RecursiveCopyFiles(string sourceDir, string destDir, bool fRecursive, bool overWrite, bool ignoreWriteProtection, bool ignoreMissingSource)
+		public static void RecursiveCopyFiles(
+			string sourceDir,
+			string destDir,
+			bool fRecursive,
+			bool overWrite,
+			bool ignoreWriteProtection,
+			bool ignoreMissingSource)
 		{
-			int i;
-			int posSep;
-
-			/*Add trailing separators to the supplied paths if they don't exist.*/
-			if (!sourceDir.EndsWith(Path.DirectorySeparatorChar.ToString()))
-			{
-				sourceDir += Path.DirectorySeparatorChar;
-			}
-
-			if (!destDir.EndsWith(Path.DirectorySeparatorChar.ToString()))
-			{
-				destDir += Path.DirectorySeparatorChar;
-			}
-
-			if (!Directory.Exists(sourceDir))
-			{
-				// Source directory is missing...
-				if (ignoreMissingSource)
-				{
-					// leave and ignore...
-					return;
-				}
-				else
-				{
-					// throw exception...
-					throw new DirectoryNotFoundException($"Source directory not found: {sourceDir}");
-				}
-			}
-
-			/*Recursive switch to continue drilling down into dir structure.*/
-			if (fRecursive)
-			{
-				/*Get a list of directories from the current parent.*/
-				var aDirs = Directory.GetDirectories(sourceDir);
-
-				for (i = 0; i <= aDirs.GetUpperBound(0); i++)
-				{
-					/*Get the position of the last separator in the current path.*/
-					posSep = aDirs[i].LastIndexOf(Path.DirectorySeparatorChar);
-
-					/*Get the path of the source directory.*/
-					var sDir = aDirs[i].Substring((posSep + 1), aDirs[i].Length - (posSep + 1));
-
-					/*Create the new directory in the destination directory.*/
-					if (!Directory.Exists(destDir + sDir))
-						Directory.CreateDirectory(destDir + sDir);
-
-					/*Since we are in recursive mode, copy the children also*/
-					RecursiveCopyFiles(aDirs[i], (destDir + sDir), fRecursive:true, overWrite: overWrite, ignoreWriteProtection: ignoreWriteProtection, ignoreMissingSource: ignoreMissingSource);
-				}
-			}
-
-			/*Get the files from the current parent.*/
-			var aFiles = Directory.GetFiles(sourceDir);
-
-			/*Copy all files.*/
-			for (i = 0; i <= aFiles.GetUpperBound(0); i++)
-			{
-				/*Get the position of the trailing separator.*/
-				posSep = aFiles[i].LastIndexOf(Path.DirectorySeparatorChar);
-
-				/*Get the full path of the source file.*/
-				var sFile = aFiles[i].Substring((posSep + 1), aFiles[i].Length - (posSep + 1));
-
-				/*Copy the file.*/
-				CopyFile(aFiles[i], destDir + sFile, overWrite, ignoreWriteProtection, ignoreMissingSource);
-			}
-
+			var policy = new FileSystemCopy.Policy(
+				Overwrite: overWrite,
+				IgnoreWriteProtection: ignoreWriteProtection,
+				IgnoreMissingSource: ignoreMissingSource);
+			FileSystemCopy.CopyDirectory(sourceDir, destDir, includeSubdirectories: fRecursive, policy);
 		}
 
 		public static bool TryReadAllText(Context context, string filePath, Encoding encoding, out string content)
@@ -662,32 +604,54 @@ namespace TUtils.Common
 		}
 
 		/// <summary>
-		/// Analyzes the passed file path
+		/// Splits the path without changing its spelling or making it absolute.
 		/// </summary>
-		/// <param name="filePath"></param>
+		/// <remarks>
+		/// Up to two nonempty extensions are recognized. Leading dots belong to the base name.
+		/// </remarks>
+		/// <param name="filePath">The path to split.</param>
 		public TFilePath(string filePath) : this()
 		{
-			ParentDirectory = Path.GetDirectoryName(filePath);
-			FileBaseName = Path.GetFileName(filePath);
-			if (FileBaseName != null)
+			ArgumentNullException.ThrowIfNull(filePath);
+			ReadOnlySpan<char> fileName = Path.GetFileName(filePath.AsSpan());
+			_pathPrefix = filePath[..^fileName.Length];
+			ParentDirectory = Path.GetDirectoryName(filePath) ?? string.Empty;
+			SplitFileName(fileName);
+		}
+
+		private TFilePath(TFilePath original)
+		{
+			_pathPrefix = original._pathPrefix;
+			ParentDirectory = original.ParentDirectory;
+			FileBaseName = original.FileBaseName;
+			FileSuffix = original.FileSuffix;
+			FileExtension1 = original.FileExtension1;
+			FileExtension2 = original.FileExtension2;
+		}
+
+		private void SplitFileName(ReadOnlySpan<char> fileName)
+		{
+			int leadingDots = fileName.Length - fileName.TrimStart('.').Length;
+			int lastDot = fileName.LastIndexOf('.');
+			bool hasExtension = lastDot > leadingDots && lastDot < fileName.Length - 1;
+			if (!hasExtension)
 			{
-				var parts = FileBaseName.Split('.');
-				if ( parts.Length < 2 )
-				{
-					// do nothing
-				}
-				else if ( parts.Length == 2)
-				{
-					FileBaseName = parts[0];
-					FileExtension1 = parts[1];
-				}
-				else 
-				{
-					FileBaseName = parts[0];
-					FileExtension1 = parts[parts.Length-2];
-					FileExtension2 = parts[parts.Length-1];
-				}
+				FileBaseName = fileName.ToString();
+				return;
 			}
+
+			int previousDot = fileName[..lastDot].LastIndexOf('.');
+			bool hasTwoExtensions = previousDot > leadingDots && previousDot < lastDot - 1;
+			if (hasTwoExtensions)
+			{
+				FileBaseName = fileName[..previousDot].ToString();
+				FileExtension1 = fileName[(previousDot + 1)..lastDot].ToString();
+				FileExtension2 = fileName[(lastDot + 1)..].ToString();
+				return;
+			}
+
+			FileBaseName = fileName[..lastDot].ToString();
+			FileExtension1 = fileName[(lastDot + 1)..].ToString();
 		}
 
 		/// <summary>
@@ -716,11 +680,9 @@ namespace TUtils.Common
 		public string FileExtension2 { get; set; }
 
 		/// <summary>
-		/// <![CDATA[
-		/// <ParentDirectory>\<FileBaseName>[<FileSuffix>][.FileExtension1][.FileExtension2]
-		/// ]]>
+		/// Combines the original path prefix with the current file name, preserving the original separators.
 		/// </summary>
-		public string FilePath => ParentDirectory.Combine(FileName);
+		public string FilePath => _pathPrefix + FileName;
 
 		/// <summary>
 		/// <![CDATA[
@@ -752,17 +714,7 @@ namespace TUtils.Common
 		/// Clones this instance
 		/// </summary>
 		/// <returns></returns>
-		public TFilePath Copy()
-		{
-			var res = new TFilePath
-			{
-				FileBaseName = FileBaseName,
-				FileExtension1 = FileExtension1,
-				FileExtension2 = FileExtension2,
-				FileSuffix = FileSuffix
-			};
-			return res;
-		}
+		public TFilePath Copy() => new(this);
 
 		/// <summary>
 		/// 

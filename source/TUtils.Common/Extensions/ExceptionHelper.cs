@@ -10,77 +10,72 @@ namespace TUtils.Common.Extensions
 	}
 
 	/// <summary>
-	/// Hilfsklasse für Exceptionhandling
+	/// Formats exception details and searches inner exception chains.
 	/// </summary>
 	public static class ExceptionHelper
 	{
 		/// <summary>
-		/// Erzeugt aus einer Exception einen lesbaren Fehlerlogeintrag.<br />
-		/// Properties von Exceptionklassen, die mit einem 
-		/// <see cref="LoggingAdditionalInfoAttribute"/> Attribut
-		/// versehen sind, werden automatisch mit geloggt.
+		/// Formats the exception and its inner exceptions for a log entry.
+		/// For each exception, includes the first readable property marked with LoggingAdditionalInfoAttribute.
 		/// </summary>
-		/// <param name="e"></param>
-		/// <returns></returns>
+		/// <param name="e">The exception to format, or null to write only the error header.</param>
 		public static string DumpException(this Exception e)
 		{
-			StringBuilder buf = new StringBuilder();
-			buf.AppendFormat("ERROR: \n");
-			DumpException(e, buf);
-			return buf.ToString();
+			var text = new StringBuilder("ERROR: \n");
+			AppendException(text, e);
+			return text.ToString();
 		}
 
-		private static void DumpException(this Exception e, StringBuilder buf)
+		private static void AppendException(StringBuilder text, Exception exception)
 		{
-			if ( e == null )
-				return;
-
-			buf.AppendFormat("Exception {0} was thrown\n", e.GetType().FullName);
-			buf.AppendFormat("Message: {0}\n", e.Message);
-			buf.AppendFormat(
-				"Stack: {0}\n",
-				e.StackTrace);
-
-			PropertyInfo[] properties = e.GetType().GetProperties();
-			foreach (PropertyInfo pi in properties)
+			if (exception is null)
 			{
-				if (pi.GetCustomAttribute<LoggingAdditionalInfoAttribute>() != null)
+				return;
+			}
+
+			text.AppendFormat("Exception {0} was thrown\n", exception.GetType().FullName);
+			text.AppendFormat("Message: {0}\n", exception.Message);
+			text.AppendFormat("Stack: {0}\n", exception.StackTrace);
+			AppendAdditionalInfo(text, exception);
+			text.Append("...............................................\n");
+
+			AppendException(text, exception.InnerException);
+			if (exception is AggregateException aggregateException)
+			{
+				foreach (Exception innerException in aggregateException.InnerExceptions)
 				{
-					try
-					{
-						object val = pi.GetValue(e, null);
-						string strVal = val?.ToString() ?? "null";
-						buf.AppendFormat("{0}={1}\n", pi.Name, strVal);
-						break;
-					}
-					catch
-					{
-						buf.Append("..\n");
-					}
+					AppendException(text, innerException);
 				}
 			}
+		}
 
-			buf.AppendFormat("...............................................\n");
-
-			DumpException(e.InnerException, buf);
-			AggregateException aggregateException = e as AggregateException;
-			if (aggregateException?.InnerExceptions != null)
+		private static void AppendAdditionalInfo(StringBuilder text, Exception exception)
+		{
+			foreach (PropertyInfo property in exception.GetType().GetProperties())
 			{
-				foreach (var innerException in aggregateException.InnerExceptions)
-					DumpException(innerException, buf);
+				if (property.GetCustomAttribute<LoggingAdditionalInfoAttribute>() is null)
+				{
+					continue;
+				}
+
+				try
+				{
+					object value = property.GetValue(exception, index: null);
+					text.AppendFormat("{0}={1}\n", property.Name, value?.ToString() ?? "null");
+					return;
+				}
+				catch
+				{
+					text.Append("..\n");
+				}
 			}
 		}
 
-
-
 		/// <summary>
-		/// Prüft für die gegebene Exception und alle inneren Exceptions,
-		/// ob sie dem gegebenen Typ entsprechen und gibt die erste gefundene
-		/// Entsprechung zurück, sonst null.
+		/// Returns the first exception of the exact type in the inner exception chain, or null.
 		/// </summary>
-		/// <param name="ex"></param>
-		/// <param name="innerExceptionType"></param>
-		/// <returns></returns>
+		/// <param name="ex">The first exception to check.</param>
+		/// <param name="innerExceptionType">The exact type to find.</param>
 		// ReSharper disable once MemberCanBePrivate.Global
 		public static Exception FindInnerException(this Exception ex, Type innerExceptionType)
 		{
@@ -88,12 +83,9 @@ namespace TUtils.Common.Extensions
 			{
 				return ex;
 			}
-			else
-			{
-				if (ex.InnerException != null)
-					return FindInnerException(ex.InnerException, innerExceptionType);
-			}
-			return null;
+
+			Exception innerException = ex.InnerException;
+			return innerException is null ? null : FindInnerException(innerException, innerExceptionType);
 		}
 	}
 }

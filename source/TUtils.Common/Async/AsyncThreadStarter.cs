@@ -46,8 +46,8 @@ namespace TUtils.Common.Async
 			{
 				public TReturn Result { get; }
 
-				public bool Canceled => Exception is OperationCanceledException || Exception is ThreadAbortException;
-				public bool Crashed => Exception != null && !(Exception is OperationCanceledException || Exception is ThreadAbortException);
+				public bool Canceled => Exception is OperationCanceledException or ThreadAbortException;
+				public bool Crashed => Exception is not null && !Canceled;
 
 				public Exception Exception { get; }
 
@@ -62,66 +62,59 @@ namespace TUtils.Common.Async
 
 			#region fields
 
-			private readonly Func<CancellationToken, TReturn> _threadMethod;
+			private readonly Func<CancellationToken, TReturn> _runOnThreadFunc;
 			private readonly CancellationToken _cancellationToken;
-			private AsyncEvent _startedEv;
-			private AsyncEvent _terminatedEv;
-			private readonly Task _waitForStart;
-			private readonly Task _waitForTerminated;
+			private readonly AsyncEvent _started = new AsyncEvent(null);
+			private readonly AsyncEvent _terminated = new AsyncEvent(null);
+			private readonly Task _startedTask;
+			private readonly Task _terminatedTask;
 			private ResultValue _result;
 
 			#endregion
 
 			#region private
 
-			/// <summary>
-			/// 
-			/// </summary>
-			/// <param name="threadName"></param>
-			/// <param name="cancellationToken"></param>
-			/// <param name="threadPriority"></param>
-			/// <param name="threadMethod"></param>
 			internal Thread(
 				string threadName,
 				CancellationToken cancellationToken,
 				ThreadPriority threadPriority,
-				Func<CancellationToken, TReturn> threadMethod)
+				Func<CancellationToken, TReturn> runOnThreadFunc)
 			{
 				ThreadName = threadName;
-				_threadMethod = threadMethod;
+				_runOnThreadFunc = runOnThreadFunc;
 				_cancellationToken = cancellationToken;
-				// waiting tasks for the events _startedEv and _terminatedEv may not be canceled 
-				_startedEv = new AsyncEvent(null);
-				_waitForStart = _startedEv.WaitAsync();
-				_terminatedEv = new AsyncEvent(null);
-				_waitForTerminated = _terminatedEv.WaitAsync();
-				var thread = new Thread(ThreadMethod);
-				thread.Name = threadName;
-				thread.Priority = threadPriority;
+				// Waiting for the thread's result is independent of cancellation of its work.
+				_startedTask = _started.WaitAsync();
+				_terminatedTask = _terminated.WaitAsync();
+				var thread = new Thread(RunOnThread)
+				{
+					Name = threadName,
+					Priority = threadPriority
+				};
 				thread.Start();
 			}
 
-			private void ThreadMethod()
+			private void RunOnThread()
 			{
-				_startedEv.Rise();
+				_started.Rise();
 
 				try
 				{
-					var res = _threadMethod(_cancellationToken);
+					TReturn result = _runOnThreadFunc(_cancellationToken);
 					_cancellationToken.ThrowIfCancellationRequested();
-					_result = new ResultValue(res, null);
+					_result = new ResultValue(result, exception: null);
 				}
-				catch (Exception e)
+				catch (Exception exception)
 				{
-					_result = new ResultValue(default(TReturn), e);
+					_result = new ResultValue(default, exception);
 #					if DEBUG_EXCEPTIONS
-					if (!(e is OperationCanceledException || e is ThreadAbortException))
+					if (_result.Crashed)
 						throw;
 #					endif
 				}
 				finally
 				{
-					_terminatedEv.Rise();
+					_terminated.Rise();
 				}
 			}
 
@@ -131,13 +124,13 @@ namespace TUtils.Common.Async
 
 			public async Task<ResultValue> WaitForTermination()
 			{
-				await _waitForTerminated;
+				await _terminatedTask;
 				return _result;
 			}
 
 			public async Task WaitForStart()
 			{
-				await _waitForStart;
+				await _startedTask;
 			}
 		}
 
@@ -149,7 +142,7 @@ namespace TUtils.Common.Async
 			ThreadPriority threadPriority,
 			Func<CancellationToken, TReturn> synchronousThreadMethod)
 		{
-			return new Thread<TReturn>(threadName,cancellationToken, threadPriority, synchronousThreadMethod);
+			return new Thread<TReturn>(threadName, cancellationToken, threadPriority, synchronousThreadMethod);
 		}
 	}
 }

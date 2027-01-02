@@ -4,7 +4,7 @@ namespace TUtils.Common.Common
 {
 	public class UniqueTimeStampCreator : IUniqueTimeStampCreator
 	{
-		private  long _lastTimeStamp = DateTime.UtcNow.Ticks;
+		private long _lastTimeStamp = DateTime.UtcNow.Ticks;
 		private object _sync = new object();
 
 		long IUniqueTimeStampCreator.Create()
@@ -13,7 +13,10 @@ namespace TUtils.Common.Common
 			{
 				long timestamp = DateTime.UtcNow.Ticks;
 				if (timestamp <= _lastTimeStamp)
-					timestamp += _lastTimeStamp+1;
+				{
+					timestamp = _lastTimeStamp + 1;
+				}
+
 				_lastTimeStamp = timestamp;
 				return timestamp;
 			}

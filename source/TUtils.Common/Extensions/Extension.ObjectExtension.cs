@@ -1,7 +1,5 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using TUtils.Common.Common;
 
 // ReSharper disable MemberCanBePrivate.Global
@@ -10,308 +8,167 @@ namespace TUtils.Common.Extensions
 {
 	public static class ObjectExtension
 	{
-		private enum EnumUnderlyingType
-		{
-			Int,
-			Uint,
-			Ulong,
-			Ushort,
-			Byte,
-			Long
-		}
-
 		/// <summary>
-		/// converts:
-		/// - string => enum (flags)
-		/// - enum (flags) => number
-		/// - number => enum (flags)
-		/// - string => byte[] (ASCII) see also: StringExtension.ToByteArray()
-		/// - byte[] => string (ASCII) see also: StringExtension.ToHex()
-		/// - string -> bool
-		/// - short,int,.. -> bool
-		/// - IConvertible -> ...
+		/// Tries to convert a value, including enums, booleans, and ASCII text or bytes.
 		/// </summary>
-		/// <typeparam name="TType"></typeparam>
-		/// <param name="sourceValue"></param>
-		/// <param name="destinationValue"></param>
-		/// <param name="defaultValue"></param>
-		/// <returns></returns>
+		/// <param name="sourceValue">The value to convert.</param>
+		/// <param name="destinationValue">The converted value, or defaultValue when no value is produced.</param>
+		/// <param name="defaultValue">The fallback value.</param>
 		public static bool TryConvertToType<TType>(this object sourceValue, out TType destinationValue, TType defaultValue)
 		{
-			return TryConvertToType(sourceValue, out destinationValue, defaultValue, true);
+			return TryConvertToType(sourceValue, out destinationValue, defaultValue, @throw: true);
 		}
 
 		/// <summary>
-		/// converts:
-		/// - string => enum (flags)
-		/// - enum (flags) => number
-		/// - number => enum (flags)
-		/// - string => byte[] (ASCII) (see also StringExtension.FromASCIIStringToByteArray())
-		/// - byte[] (ASCII) => string 
+		/// Tries to convert a value while allowing unsupported enum backing types to return false.
 		/// </summary>
-		/// <typeparam name="TType"></typeparam>
-		/// <param name="sourceValue"></param>
-		/// <param name="destinationValue"></param>
-		/// <param name="defaultValue"></param>
-		/// <param name="throw"></param>
-		/// <returns></returns>
-		public static bool TryConvertToType<TType>(this object sourceValue, out TType destinationValue, TType defaultValue, bool @throw)
+		/// <param name="sourceValue">The value to convert.</param>
+		/// <param name="destinationValue">The converted value, or defaultValue when no value is produced.</param>
+		/// <param name="defaultValue">The fallback value.</param>
+		/// <param name="throw">Whether to throw for an unsupported enum backing type.</param>
+		public static bool TryConvertToType<TType>(
+			this object sourceValue,
+			out TType destinationValue,
+			TType defaultValue,
+			bool @throw)
 		{
 			destinationValue = defaultValue;
-
-			if (sourceValue == null)
-				return false;
-
-			var destType = typeof(TType);
-			var sourceType = sourceValue.GetType();
-
-			// if same type
-			if (destType == sourceType)
+			if (sourceValue is null)
 			{
-				// no conversion neccessary
+				return false;
+			}
+
+			Type destinationType = typeof(TType);
+			Type sourceType = sourceValue.GetType();
+			if (destinationType == sourceType)
+			{
 				destinationValue = (TType)sourceValue;
 				return true;
 			}
 
-			var isSourceValueAString = sourceType == typeof(string);
-
-			// convert to enum ?
-			if (destType.IsEnum)
+			if (destinationType.IsEnum)
 			{
-				ulong ulSourceValue = 0;
-				var underlyingType = Enum.GetUnderlyingType(destType);
-				EnumUnderlyingType underlyingTypeConst;
-
-				if (underlyingType == typeof(uint))
-					underlyingTypeConst = EnumUnderlyingType.Uint;
-				else if (underlyingType == typeof(ulong))
-					underlyingTypeConst = EnumUnderlyingType.Ulong;
-				else if (underlyingType == typeof(int))
-					underlyingTypeConst = EnumUnderlyingType.Int;
-				else if (underlyingType == typeof(ushort))
-					underlyingTypeConst = EnumUnderlyingType.Ushort;
-				else if (underlyingType == typeof(byte))
-					underlyingTypeConst = EnumUnderlyingType.Byte;
-				else if (underlyingType == typeof(long))
-					underlyingTypeConst = EnumUnderlyingType.Long;
-				else if (@throw)
-					throw new NotImplementedException("2736zdshst15 " + underlyingType.FullName);
-				else
-					return false;
-
-				// enum is EnumFlags ?
-				if (destType.GetCustomAttributes(typeof(FlagsAttribute), false).Any())
-				{
-					// source is string ?
-					if (isSourceValueAString)
-					{
-						var strSourcevalue = (string)sourceValue;
-						var cleanedValue = StringExtension.Remove(strSourcevalue,true, " ", "\t");
-
-						var enumParts = cleanedValue
-							.Split('|')
-							.Where(enumPart => !enumPart.IsNullOrEmpty())
-							.ToArray();
-
-						foreach (var enumPart in enumParts)
-						{
-							try
-							{
-								var oVal = Enum.Parse(typeof(TType), enumPart, true);
-								ulSourceValue |= Convert.ToUInt64(oVal);
-							}
-							catch
-							{
-								return false;
-							}
-						}
-					}
-					else // if source value isn't a string
-					{
-						// Try convert source value into a number
-						try
-						{
-							ulSourceValue = Convert.ToUInt64(sourceValue);
-						}
-						catch
-						{
-							// source value isn't number nor a string
-							return false;
-						}
-					}
-				} // enum is EnumFlags ?
-				else // enum isn't enumFlags
-				{
-					// source is string ?
-					if (isSourceValueAString)
-					{
-						var strSourcevalue = (string)sourceValue;
-
-						try
-						{
-							var objDestValue = Enum.Parse(typeof(TType), strSourcevalue, true);
-
-							if (objDestValue == null)
-								return false;
-
-							destinationValue = (TType)objDestValue;
-
-							return true;
-						}
-						catch
-						{
-							return false;
-						}
-					}
-
-					// Try convert source value into a number
-					try
-					{
-						ulSourceValue = Convert.ToUInt64(sourceValue);
-						var objDestValue = Enum.Parse(typeof(TType), ulSourceValue.ToString(), true);
-
-						if (objDestValue == null)
-							return false;
-
-						if (!GetEnumValues<TType, TType>().Any(val => val.Equals((TType)objDestValue)))
-							return false;
-					}
-					catch
-					{
-						// source value isn't number nor a string
-						return false;
-					}
-				}
-
-				switch (underlyingTypeConst)
-				{
-					case EnumUnderlyingType.Int:
-						destinationValue = (TType)(object)Convert.ToInt32(ulSourceValue);
-						break;
-
-					case EnumUnderlyingType.Uint:
-						destinationValue = (TType)(object)Convert.ToUInt32(ulSourceValue);
-						break;
-
-					case EnumUnderlyingType.Ulong:
-						destinationValue = (TType)(object)ulSourceValue;
-						break;
-
-					case EnumUnderlyingType.Ushort:
-						destinationValue = (TType)(object)Convert.ToUInt16(ulSourceValue);
-						break;
-
-					case EnumUnderlyingType.Byte:
-						destinationValue = (TType)(object)Convert.ToByte(ulSourceValue);
-						break;
-
-					case EnumUnderlyingType.Long:
-						destinationValue = (TType)(object)Convert.ToInt64(ulSourceValue);
-						break;
-
-					default:
-						if (@throw)
-							throw new NotImplementedException("76172e4hghhsfd3r " + underlyingTypeConst);
-
-						return false;
-				}
-
-				return true;
+				return TryConvertToEnum(sourceValue, ref destinationValue, throwOnUnsupportedType: @throw);
 			}
 
-			// if convert from enum
 			if (sourceType.IsEnum)
 			{
-				var ulSourceValue = Convert.ToUInt64(sourceValue);
-
-				return TryConvertToType(ulSourceValue, out destinationValue, defaultValue, @throw);
+				ulong numericValue = Convert.ToUInt64(sourceValue);
+				return TryConvertToType(numericValue, out destinationValue, defaultValue, @throw);
 			}
 
-			// if convert to boolean
-			if (destType == typeof(bool))
+			if (destinationType == typeof(bool))
 			{
-				// if convert from string
-				if (isSourceValueAString)
+				return TryConvertToBoolean(sourceValue, ref destinationValue);
+			}
+
+			if (destinationType == typeof(byte[]) && sourceValue is string asciiText)
+			{
+				return TryAssignAsciiValue(asciiText.FromAsciiStringToByteArray(), ref destinationValue);
+			}
+
+			if (destinationType == typeof(string) && sourceValue is byte[] asciiBytes)
+			{
+				return TryAssignAsciiValue(asciiBytes.ToStringAscii(), ref destinationValue);
+			}
+
+			return TryChangeType(sourceValue, ref destinationValue);
+		}
+
+		private static bool TryAssignAsciiValue<TType>(object asciiValue, ref TType destinationValue)
+		{
+			if (asciiValue is null)
+			{
+				return false;
+			}
+
+			destinationValue = (TType)asciiValue;
+			return true;
+		}
+
+		private static bool TryConvertToEnum<TEnum>(
+			object sourceValue,
+			ref TEnum destinationValue,
+			bool throwOnUnsupportedType)
+		{
+			Type enumType = typeof(TEnum);
+			Type underlyingType = Enum.GetUnderlyingType(enumType);
+			TypeCode backingType = Type.GetTypeCode(underlyingType);
+			bool isSupportedBackingType = backingType is TypeCode.Int32
+				or TypeCode.UInt32
+				or TypeCode.Int64
+				or TypeCode.UInt64
+				or TypeCode.UInt16
+				or TypeCode.Byte;
+			if (!isSupportedBackingType)
+			{
+				if (throwOnUnsupportedType)
 				{
-					var strSourcevalue = ((string)sourceValue).ToLower();
-
-					switch (strSourcevalue)
-					{
-						case "true":
-							destinationValue = (TType)(object)true;
-							break;
-
-						case "false":
-							destinationValue = (TType)(object)false;
-							break;
-
-						default:
-							return false;
-					}
-				}
-				// check, if source is a number with value 0 or 1
-				else if (sourceValue is IConvertible)
-				{
-					try
-					{
-						var usVal = Convert.ToInt16(sourceValue);
-
-						switch (usVal)
-						{
-							case 1:
-								destinationValue = (TType)(object)true;
-								break;
-
-							case 0:
-								destinationValue = (TType)(object)false;
-								break;
-
-							default:
-								return false;
-						}
-					}
-					catch
-					{
-						return false;
-					}
+					throw new NotImplementedException("2736zdshst15 " + underlyingType.FullName);
 				}
 
-				return true;
+				return false;
 			}
 
-			var s = sourceValue as string;
-			if (s != null && destType == typeof(byte[]))
+			bool isFlagsEnum = enumType.IsDefined(typeof(FlagsAttribute), inherit: false);
+			if (sourceValue is string enumText && !isFlagsEnum)
 			{
-				var destVal = s.FromAsciiStringToByteArray();
-
-				if (destVal == null)
-					return false;
-
-				destinationValue = (TType)(object)destVal;
-
-				return true;
+				return TryParseEnumName(enumText, ref destinationValue);
 			}
 
-			var bytes = sourceValue as byte[];
-			if (bytes != null && destType == typeof(string))
+			if (!TryReadEnumNumber<TEnum>(sourceValue, isFlagsEnum, out ulong numericValue))
 			{
-				var destVal = bytes.ToStringAscii();
-
-				if (destVal == null)
-					return false;
-
-				destinationValue = (TType)(object)destVal;
-
-				return true;
+				return false;
 			}
 
-			if (sourceValue is IConvertible)
+			destinationValue = ConvertEnumNumber<TEnum>(numericValue, backingType);
+			return true;
+		}
+
+		private static bool TryParseEnumName<TEnum>(string enumText, ref TEnum destinationValue)
+		{
+			try
+			{
+				destinationValue = (TEnum)Enum.Parse(typeof(TEnum), enumText, ignoreCase: true);
+				return true;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		private static bool TryReadEnumNumber<TEnum>(object sourceValue, bool isFlagsEnum, out ulong numericValue)
+		{
+			if (sourceValue is string flagsText)
+			{
+				return TryParseFlags<TEnum>(flagsText, out numericValue);
+			}
+
+			try
+			{
+				numericValue = Convert.ToUInt64(sourceValue);
+				return isFlagsEnum || HasDeclaredEnumValue<TEnum>(numericValue);
+			}
+			catch
+			{
+				numericValue = default;
+				return false;
+			}
+		}
+
+		private static bool TryParseFlags<TEnum>(string flagsText, out ulong flags)
+		{
+			string compactFlagsText = StringExtension.Remove(flagsText, ignoreCase: true, " ", "\t");
+			string[] flagNames = compactFlagsText.Split('|', StringSplitOptions.RemoveEmptyEntries);
+
+			flags = 0;
+			foreach (string flagName in flagNames)
 			{
 				try
 				{
-					destinationValue = (TType)Convert.ChangeType(sourceValue, destType, null);
-
-					return true;
+					object flag = Enum.Parse(typeof(TEnum), flagName, ignoreCase: true);
+					flags |= Convert.ToUInt64(flag);
 				}
 				catch
 				{
@@ -319,50 +176,97 @@ namespace TUtils.Common.Extensions
 				}
 			}
 
-			return false;
+			return true;
 		}
 
-		/// <summary>
-		/// Returns all values of the specified enum 
-		/// </summary>
-		/// <typeparam name="TValue">The enum to get the values of</typeparam>
-		/// <typeparam name="TEnum"></typeparam>
-		/// <returns>The values of the enum</returns>
-		private static List<TValue> GetEnumValues<TEnum, TValue>()
+		private static bool HasDeclaredEnumValue<TEnum>(ulong numericValue)
 		{
+			Type enumType = typeof(TEnum);
+			var parsedValue = (TEnum)Enum.Parse(enumType, numericValue.ToString(), ignoreCase: true);
+			var declaredValues = enumType.GetFields()
+				.Where(field => field.FieldType == enumType)
+				.Select(field => (TEnum)Enum.Parse(enumType, field.Name, ignoreCase: true))
+				.ToArray();
+			return declaredValues.Any(value => value.Equals(parsedValue));
+		}
 
-			List<TValue> retValues = new List<TValue>();
-
-			if (typeof(TEnum).IsEnum)
+		private static TEnum ConvertEnumNumber<TEnum>(ulong numericValue, TypeCode backingType)
+		{
+			return backingType switch
 			{
+				TypeCode.Int32 => (TEnum)(object)Convert.ToInt32(numericValue),
+				TypeCode.UInt32 => (TEnum)(object)Convert.ToUInt32(numericValue),
+				TypeCode.Int64 => (TEnum)(object)Convert.ToInt64(numericValue),
+				TypeCode.UInt64 => (TEnum)(object)numericValue,
+				TypeCode.UInt16 => (TEnum)(object)Convert.ToUInt16(numericValue),
+				TypeCode.Byte => (TEnum)(object)Convert.ToByte(numericValue),
+				_ => throw new NotImplementedException("76172e4hghhsfd3r " + backingType)
+			};
+		}
 
-				FieldInfo[] fields = typeof(TEnum).GetFields();
-				// ReSharper disable once LoopCanBeConvertedToQuery
-				foreach (FieldInfo curField in fields)
+		private static bool TryConvertToBoolean<TType>(object sourceValue, ref TType destinationValue)
+		{
+			if (sourceValue is string booleanText)
+			{
+				switch (booleanText.ToLower())
 				{
-					if (curField.FieldType == typeof(TEnum))
-					{
-						retValues.Add(
-							(TValue)Convert.ChangeType(
-								(TEnum)Enum.Parse(
-									typeof(TEnum),
-									Convert.ToString(curField.Name),
-									true),
-								typeof(TValue),
-								null));
-					}
+					case "true":
+						destinationValue = (TType)(object)true;
+						return true;
+					case "false":
+						destinationValue = (TType)(object)false;
+						return true;
+					default:
+						return false;
 				}
-
 			}
 
-			return retValues;
+			if (sourceValue is not IConvertible)
+			{
+				// The legacy Boolean conversion reports success with the caller's fallback.
+				return true;
+			}
 
+			return TryConvertNumberToBoolean(sourceValue, ref destinationValue);
 		}
 
-        public static string SerializeByTUtils(this object value)
-            => TSerializer.Serialize(value);
+		private static bool TryConvertNumberToBoolean<TType>(object sourceValue, ref TType destinationValue)
+		{
+			try
+			{
+				short numericValue = Convert.ToInt16(sourceValue);
+				if (numericValue is not (0 or 1))
+				{
+					return false;
+				}
 
+				destinationValue = (TType)(object)(numericValue == 1);
+				return true;
+			}
+			catch
+			{
+				return false;
+			}
+		}
 
+		private static bool TryChangeType<TType>(object sourceValue, ref TType destinationValue)
+		{
+			if (sourceValue is not IConvertible)
+			{
+				return false;
+			}
 
-    }
+			try
+			{
+				destinationValue = (TType)Convert.ChangeType(sourceValue, typeof(TType), provider: null);
+				return true;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		public static string SerializeByTUtils(this object value) => TSerializer.Serialize(value);
+	}
 }

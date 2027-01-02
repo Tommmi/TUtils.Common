@@ -12,7 +12,7 @@ namespace TUtils.Common.Reflection
 	public static class AssemblyLib
 	{
 		/// <summary>
-		/// 
+		/// Loads the root assemblies and their direct references.
 		/// </summary>
 		/// <param name="rootAssemblies">
 		/// if null, the method assumes Assembly.GetEntryAssembly()
@@ -20,20 +20,20 @@ namespace TUtils.Common.Reflection
 		/// <returns></returns>
 		public static IEnumerable<Assembly> GetAllAssemblies(List<Assembly> rootAssemblies)
 		{
-			var assemblies = rootAssemblies ?? new List<Assembly>{Assembly.GetEntryAssembly()};
-
+			var assemblies = rootAssemblies ?? new List<Assembly> { Assembly.GetEntryAssembly() };
 			if (assemblies.IsNullOrEmpty())
+			{
 				return new Assembly[0];
+			}
 
-			return assemblies
-				.Aggregate(
-					new List<AssemblyName>(),
-					(accumulatedList, currentAssembly) =>
-					{
-						accumulatedList.Add(currentAssembly.GetName());
-						accumulatedList.AddRange(currentAssembly.GetReferencedAssemblies());
-						return accumulatedList;
-					})
+			var assemblyNames = new List<AssemblyName>();
+			foreach (Assembly assembly in assemblies)
+			{
+				assemblyNames.Add(assembly.GetName());
+				assemblyNames.AddRange(assembly.GetReferencedAssemblies());
+			}
+
+			return assemblyNames
 				.Distinct()
 				.Select(assemblyName => Assembly.Load(assemblyName.ToString()))
 				.ToList();

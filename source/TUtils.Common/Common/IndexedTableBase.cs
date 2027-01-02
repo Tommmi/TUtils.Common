@@ -20,81 +20,61 @@ namespace TUtils.Common
 		protected class Index
 		{
 			/// <summary>
-			/// A performance optimized Dictionary (ComparableObjectArray -> bool).
-			/// If it contains only one item, it won't create a dictionary internally.
-			/// With FastSet you can put items of type ComparableObjectArray into a 
-			/// bag, iterate through all items and remove a single item fast.
+			/// Stores rows for one index key. The dictionary is allocated only after a second insertion.
 			/// </summary>
-			private class FastSet
+			private class RowBucket
 			{
-				/// <summary>
-				/// may be null, if dictionary isn't neccessary
-				/// </summary>
-				private Dictionary<ComparableObjectArray, bool> _dictionary;
+				private Dictionary<ComparableObjectArray, bool> _rows;
+				private ComparableObjectArray _singleRow;
 
-				/// <summary>
-				/// != null, if there is only one item in bag
-				/// </summary>
-				private ComparableObjectArray _singleValue;
+				public bool IsEmpty => _rows is null ? _singleRow is null : _rows.Count == 0;
 
-				/// <summary>
-				/// inserts an item into the bag
-				/// </summary>
-				/// <param name="value"></param>
-				public void Set(ComparableObjectArray value)
+				public void AddRow(ComparableObjectArray row)
 				{
-					if (_dictionary != null)
+					if (_rows is not null)
 					{
-						_dictionary[value] = true;
+						_rows[row] = true;
+						return;
 					}
-					else
+
+					if (_singleRow is null)
 					{
-						if (_singleValue != null)
-						{
-							// ReSharper disable once UseObjectOrCollectionInitializer
-							_dictionary = new Dictionary<ComparableObjectArray, bool>();
-							_dictionary[_singleValue] = true;
-							_dictionary[value] = true;
-							_singleValue = null;
-						}
-						else
-						{
-							_singleValue = value;
-						}
+						_singleRow = row;
+						return;
+					}
+
+					_rows = new Dictionary<ComparableObjectArray, bool>();
+					_rows[_singleRow] = true;
+					_rows[row] = true;
+					_singleRow = null;
+				}
+
+				public void RemoveRow(ComparableObjectArray row)
+				{
+					if (_rows is not null)
+					{
+						_rows.Remove(row);
+						return;
+					}
+
+					if (_singleRow is not null && _singleRow == row)
+					{
+						_singleRow = null;
 					}
 				}
 
-				/// <summary>
-				/// Tries to remove the passed item from bag.
-				/// The item may not be present.
-				/// </summary>
-				/// <param name="value"></param>
-				public void TryRemove(ComparableObjectArray value)
+				public IEnumerable<ComparableObjectArray> SnapshotRows()
 				{
-					if (_dictionary != null)
+					if (_rows is not null)
 					{
-						if (_dictionary.ContainsKey(value))
-							_dictionary.Remove(value);
+						return _rows.Keys.ToList();
 					}
-					else
-					{
-						if (_singleValue != null && _singleValue == value)
-						{
-							_singleValue = null;
-						}
-					}
-				}
 
-				/// <summary>
-				/// Iterates through all items
-				/// </summary>
-				/// <returns></returns>
-				public IEnumerable<ComparableObjectArray> GetValues()
-				{
-					if (_dictionary != null)
-						return _dictionary.Keys.ToList();
-					if (_singleValue != null)
-						return new[] {_singleValue};
+					if (_singleRow is not null)
+					{
+						return new[] { _singleRow };
+					}
+
 					return new ComparableObjectArray[0];
 				}
 			}
@@ -114,7 +94,7 @@ namespace TUtils.Common
 			/// (null,2,12,null) -> {(11,2,12,65),(53,2,12,73),(25,2,12,53)}
 			/// This means the key (null,2,12,null) references 3 rows with same key-pattern
 			/// </summary>
-			private readonly Dictionary<ComparableObjectArray, FastSet> _dictionary = new Dictionary<ComparableObjectArray, FastSet>();
+			private readonly Dictionary<ComparableObjectArray, RowBucket> _rowsByKey = new();
 
 			/// <summary>
 			/// 
@@ -160,26 +140,23 @@ namespace TUtils.Common
 			/// <returns></returns>
 			internal IEnumerable<ComparableObjectArray> GetAllValues()
 			{
-				var allValues = new List<ComparableObjectArray>();
-				foreach (var collection in _dictionary.Values)
-					allValues.AddRange(collection.GetValues());	
+				var rows = new List<ComparableObjectArray>();
+				foreach (RowBucket bucket in _rowsByKey.Values)
+				{
+					rows.AddRange(bucket.SnapshotRows());
+				}
 
-				return allValues;
+				return rows;
 			}
 
-			/// <summary>
-			/// Returns all rows which match the passed pattern
-			/// </summary>
-			/// <param name="key">
-			/// e.g.: 
-			/// (32,null,55): means that we want to have all rows with the first item set to 32 and the third item set to 55
-			/// </param>
-			/// <returns>may be null !</returns>
+			/// <summary>Returns a snapshot of the rows for the given key, or null if the key is absent.</summary>
 			internal IEnumerable<ComparableObjectArray> GetValuesOfKey(ComparableObjectArray key)
 			{
-				FastSet values;
-				if (_dictionary.TryGetValue(key, out values))
-					return values.GetValues();
+				if (_rowsByKey.TryGetValue(key, out RowBucket bucket))
+				{
+					return bucket.SnapshotRows();
+				}
+
 				return null;
 			}
 
@@ -208,35 +185,24 @@ namespace TUtils.Common
 			internal void InsertValue(ComparableObjectArray value)
 			{
 				var key = CreateKey(value.Array);
-				var valueSet = GetValues(key);
-				valueSet.Set(value);
+				GetOrCreateBucket(key).AddRow(value);
 			}
 
 
-			private FastSet GetValues(ComparableObjectArray key)
+			private RowBucket GetOrCreateBucket(ComparableObjectArray key)
 			{
-				FastSet values;
-				if (!_dictionary.TryGetValue(key, out values))
+				if (!_rowsByKey.TryGetValue(key, out RowBucket bucket))
 				{
-					values = new FastSet();
-					_dictionary[key] = values;
+					bucket = new RowBucket();
+					_rowsByKey[key] = bucket;
 				}
-				return values;
+
+				return bucket;
 			}
 
-			/// <summary>
-			/// Removes a key.
-			/// </summary>
-			/// <param name="key">
-			/// !!!!! must fit to the pattern given by _indexedColPositions
-			/// e.g.: if _indexedColPositions= [1,2]
-			/// ==> key may be (null,0,765,null)
-			/// but not (1,null,765,null)
-			/// 
-			/// </param>
-			internal void RemoveKey(ComparableObjectArray key)
+			internal IEnumerable<ComparableObjectArray> TakeRowsForKey(ComparableObjectArray key)
 			{
-				_dictionary.Remove(key);
+				return _rowsByKey.Remove(key, out RowBucket bucket) ? bucket.SnapshotRows() : null;
 			}
 
 			/// <summary>
@@ -246,8 +212,16 @@ namespace TUtils.Common
 			internal void RemoveValue(ComparableObjectArray value)
 			{
 				var key = CreateKey(value.Array);
-				var values = GetValues(key);
-				values.TryRemove(value);
+				if (!_rowsByKey.TryGetValue(key, out RowBucket bucket))
+				{
+					return;
+				}
+
+				bucket.RemoveRow(value);
+				if (bucket.IsEmpty)
+				{
+					_rowsByKey.Remove(key);
+				}
 			}
 		}
 
@@ -260,7 +234,7 @@ namespace TUtils.Common
 		private readonly List<Index> _indexes = new List<Index>();
 
 		/// <summary>
-		/// The column numbers of the indexed columns
+		/// In the original key pattern, a null value leaves that column unfiltered.
 		/// e.g.: keys = {null,234,null,"jhs"} -> returns new int[] {1,3}
 		/// e.g.: keys = {234,"jhs",null,null} -> returns new int[] {0,1}
 		/// </summary>
@@ -322,19 +296,34 @@ namespace TUtils.Common
 
 		protected void RemoveAllBy(object[] keys)
 		{
-			var key = new ComparableObjectArray(keys);
-			var keyIndexes = GetKeyIndexes(keys);
-			var rootIndex = EnsureIndex(keyIndexes);
-			var values = rootIndex.GetValuesOfKey(key);
-			rootIndex.RemoveKey(key);
+			Index index = EnsureIndex(GetKeyIndexes(keys));
+			RemoveMatchingRows(index, new ComparableObjectArray(keys));
+		}
 
-			if (values != null)
+		internal void RemoveAllByColumns(params (int position, object value)[] columnFilters)
+		{
+			(Index index, ComparableObjectArray key) = ResolveIndexAndKey(columnFilters);
+			RemoveMatchingRows(index, key);
+		}
+
+		private void RemoveMatchingRows(Index matchingIndex, ComparableObjectArray key)
+		{
+			IEnumerable<ComparableObjectArray> rows = matchingIndex.TakeRowsForKey(key);
+			if (rows is null)
 			{
-				foreach (var index in _indexes)
+				return;
+			}
+
+			foreach (Index index in _indexes)
+			{
+				if (index == matchingIndex)
 				{
-					// ReSharper disable once PossibleMultipleEnumeration
-					foreach (var value in values)
-						index.RemoveValue(value);
+					continue;
+				}
+
+				foreach (ComparableObjectArray row in rows)
+				{
+					index.RemoveValue(row);
 				}
 			}
 		}
@@ -349,12 +338,35 @@ namespace TUtils.Common
 
 		protected IEnumerable<object[]> Find(object[] keys)
 		{
-			var keyIndexes = GetKeyIndexes(keys);
-			var index = EnsureIndex(keyIndexes);
-			var values = index.GetValuesOfKey(new ComparableObjectArray(keys));
-			if (values == null)
-				values = new ComparableObjectArray[0];
-			return values.Select(val=>val.Array);
+			Index index = EnsureIndex(GetKeyIndexes(keys));
+			return FindMatchingRows(index, new ComparableObjectArray(keys));
+		}
+
+		internal IEnumerable<object[]> FindByColumns(params (int position, object value)[] columnFilters)
+		{
+			(Index index, ComparableObjectArray key) = ResolveIndexAndKey(columnFilters);
+			return FindMatchingRows(index, key);
+		}
+
+		private static IEnumerable<object[]> FindMatchingRows(Index index, ComparableObjectArray key)
+		{
+			IEnumerable<ComparableObjectArray> rows = index.GetValuesOfKey(key) ?? Array.Empty<ComparableObjectArray>();
+			return rows.Select(row => row.Array);
+		}
+
+		private (Index index, ComparableObjectArray key) ResolveIndexAndKey(
+			(int position, object value)[] columnFilters)
+		{
+			var columnPositions = new int[columnFilters.Length];
+			var keyValues = new object[_countColumns];
+			for (int i = 0; i < columnFilters.Length; i++)
+			{
+				(int position, object value) = columnFilters[i];
+				columnPositions[i] = position;
+				keyValues[position] = value;
+			}
+
+			return (EnsureIndex(columnPositions), new ComparableObjectArray(keyValues));
 		}
 
 		/// <summary>
@@ -364,28 +376,33 @@ namespace TUtils.Common
 		/// <returns></returns>
 		protected Index EnsureIndex(params int[] columnsNumbers)
 		{
-			columnsNumbers = columnsNumbers.OrderBy(val => val).ToArray();
-
-			var index = FindIndex(columnsNumbers);
-			if (index != null)
-				return index;
-
-			if ( columnsNumbers.Any(idx => idx >= _countColumns))
-				throw new ApplicationException("0 <= column number < _countColumns " + _countColumns);
-
-			index = new Index(columnsNumbers);
-			_indexes.Add(index);
-
-			if (_indexes.Count > 1)
+			int[] orderedColumns = columnsNumbers.OrderBy(column => column).ToArray();
+			Index index = FindIndex(orderedColumns);
+			if (index is not null)
 			{
-				var firstIndex = _indexes.First();
-				foreach (var value in firstIndex.GetAllValues())
-				{
-					index.InsertValue(value);
-				}
+				return index;
 			}
 
+			if (orderedColumns.Any(column => column >= _countColumns))
+			{
+				throw new ApplicationException("0 <= column number < _countColumns " + _countColumns);
+			}
+
+			index = new Index(orderedColumns);
+			_indexes.Add(index);
+			IndexExistingRows(index);
 			return index;
+		}
+
+		private void IndexExistingRows(Index newIndex)
+		{
+			if (_indexes.Count > 1)
+			{
+				foreach (ComparableObjectArray row in _indexes[0].GetAllValues())
+				{
+					newIndex.InsertValue(row);
+				}
+			}
 		}
 
 		#endregion

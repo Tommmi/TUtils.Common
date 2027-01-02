@@ -37,353 +37,259 @@ namespace TUtils.Common.Logging
 	{
 		#region private
 
-		#region private types
-		private class StackTraceFrame
-		{
-			/// <summary>
-			/// may be null
-			/// </summary>
-			public int? LineNumber { get; }
-			/// <summary>
-			/// may be null
-			/// </summary>
-			public string FileName
-			{
-				get; }
-			public string MethodName
-			{
-				get; }
+		private sealed record StackTraceFrame(string FileName, string MethodName, int? LineNumber);
+		private readonly record struct LogSource(object Instance, string ExplicitNamespace, LogSeverityEnum Severity);
+		private readonly record struct LogMessage(
+			string Format,
+			Func<object>[] ArgumentFuncs,
+			Exception Exception,
+			bool IncludeStackTrace);
 
-			public StackTraceFrame(
-				string fileName,
-				string methodName,
-				int? lineNumber)
-			{
-				FileName = fileName;
-				MethodName = methodName;
-				LineNumber = lineNumber;
-			}
-		}
-		#endregion
-
-		#region fields
-
-		private readonly object _syncObj = new object();
-
-		/// <summary>
-		/// 
-		/// </summary>
+		private readonly object _providerLock = new object();
 		private readonly List<ILogValueProvider> _logValueProviders = new List<ILogValueProvider>();
+		private const string ThreadValuesKey = "TLog.THREADLOCAL_STORAGE_DATA";
 
-		#endregion
-
-		private const string ThreadlocalStorageData = "TLog.THREADLOCAL_STORAGE_DATA";
-		private IEnumerable<ILogValueProvider> LogValueProviders
+		private List<ILogValueProvider> GetProviderSnapshot()
 		{
-			get
+			lock (_providerLock)
 			{
-				lock (_syncObj)
+				return _logValueProviders.ToList();
+			}
+		}
+
+		private Dictionary<Guid, ILogValue> CollectFilterableValues(
+			LogSource source,
+			IEnumerable<ILogValue> additionalValues)
+		{
+			return CollectLogValues(source, CreateFilterableValues(source), additionalValues, filterableOnly: true);
+		}
+
+		private Dictionary<Guid, ILogValue> CollectLogValues(
+			LogSource source,
+			IEnumerable<ILogValue> defaultValues,
+			IEnumerable<ILogValue> additionalValues,
+			bool filterableOnly)
+		{
+			var valuesById = new Dictionary<Guid, ILogValue>();
+			MergeLogValues(valuesById, defaultValues, filterableOnly: false);
+
+			foreach (ILogValueProvider provider in GetProviderSnapshot())
+			{
+				var providedValues = provider.GetLogValues(
+					loggingInstance: source.Instance,
+					strNamespace: source.ExplicitNamespace);
+				MergeLogValues(valuesById, providedValues, filterableOnly);
+			}
+
+			MergeLogValues(valuesById, GetThreadValues().Values, filterableOnly);
+			if (additionalValues is not null)
+			{
+				MergeLogValues(valuesById, additionalValues, filterableOnly);
+			}
+
+			return valuesById;
+		}
+
+		private static void MergeLogValues(
+			Dictionary<Guid, ILogValue> valuesById,
+			IEnumerable<ILogValue> values,
+			bool filterableOnly)
+		{
+			foreach (ILogValue value in values)
+			{
+				if (!filterableOnly || value.Key.IsFilterable)
 				{
-					return _logValueProviders.ToList();
+					valuesById[value.Key.Guid] = value;
 				}
 			}
 		}
 
-		private Dictionary<Guid, ILogValue> GetAllLogValues(
-			object loggingInstance,
-			string strNamespace,
-			LogSeverityEnum errorLevel,
-			Exception e,
-			bool withStackTrace,
-			bool justFilterableLogValues,
-			IEnumerable<ILogValue> additionalLogValues,
-			string formattedText,
-			params Func<object>[] formattedTextParams
-			)
+		private static Dictionary<Guid, ILogValue> GetThreadValues()
 		{
-			var logValues = new Dictionary<Guid, ILogValue>();
-
-			// add default log values
-
-			IEnumerable<ILogValue> defaultValues;
-
-			if (justFilterableLogValues)
-			{
-				defaultValues = GetDefaultFilterableLogValues(
-					strNamespace: strNamespace,
-					errorLevel: errorLevel,
-					loggingInstance: loggingInstance);
-			}
-			else
-			{
-				defaultValues = GetDefaultLogValues(
-					loggingInstance: loggingInstance,
-					strNamespace: strNamespace,
-					errorLevel: errorLevel,
-					e: e,
-					withStackTrace: withStackTrace,
-					formattedText: formattedText,
-					formattedTextParams: formattedTextParams);
-			}
-
-			foreach (var defaultValue in defaultValues)
-				logValues[defaultValue.Key.Guid] = defaultValue;
-
-			// add log values from log providers
-			var logValueProviders = LogValueProviders;
-			foreach (var logValueProvider in logValueProviders)
-			{
-				foreach (var logValue in logValueProvider.GetLogValues(
-					loggingInstance: loggingInstance,
-					strNamespace: strNamespace))
-				{
-					if (!justFilterableLogValues || logValue.Key.IsFilterable)
-						logValues[logValue.Key.Guid] = logValue;
-				}
-			}
-
-			// add log values from thread local storage
-			var threadAttachedLogValues = TThreadStorage<Dictionary<Guid, ILogValue>>.GetData(ThreadlocalStorageData);
-			foreach (var threadAttachedLogValue in threadAttachedLogValues)
-			{
-				var logValue = threadAttachedLogValue.Value;
-				if (!justFilterableLogValues || logValue.Key.IsFilterable)
-					logValues[logValue.Key.Guid] = logValue;
-			}
-
-			// add log values from parameter additionalLogValues
-			if (additionalLogValues != null)
-			{
-				foreach (var additionalLogValue in additionalLogValues)
-				{
-					if (!justFilterableLogValues || additionalLogValue.Key.IsFilterable)
-						logValues[additionalLogValue.Key.Guid] = additionalLogValue;
-				}
-			}
-
-
-			return logValues;
+			return TThreadStorage<Dictionary<Guid, ILogValue>>.GetData(ThreadValuesKey);
 		}
 
-		private static StackTraceFrame AnalizeStackTraceLine(string stackTraceLine)
+		private static StackTraceFrame ParseStackTraceLine(string stackTraceLine)
 		{
-			var atTag = "   at ";
-			var inTag = " in ";
-			var lineTag = ":line ";
-			if (!stackTraceLine.StartsWith(atTag))
+			const string framePrefix = "   at ";
+			const string fileMarker = " in ";
+			if (!stackTraceLine.StartsWith(framePrefix))
+			{
 				return null;
-			string fullMethodName;
+			}
+
+			int fileMarkerIndex = stackTraceLine.IndexOf(fileMarker, StringComparison.Ordinal);
+			string qualifiedMethod = fileMarkerIndex > 0
+				? stackTraceLine.Substring(framePrefix.Length, fileMarkerIndex - framePrefix.Length)
+				: stackTraceLine.Substring(framePrefix.Length);
 			string fileName = null;
-			int? line = null;
-			int idxOfIn = stackTraceLine.IndexOf(inTag, StringComparison.Ordinal);
-			if (idxOfIn > 0)
+			int? lineNumber = null;
+			if (fileMarkerIndex > 0)
 			{
-				fullMethodName = stackTraceLine.Substring(atTag.Length, idxOfIn - atTag.Length);
-				string rightPart = stackTraceLine.Substring(idxOfIn + inTag.Length);
-
-				int idxOfColon = rightPart.IndexOf(lineTag, StringComparison.Ordinal);
-				if (idxOfColon > 0)
-				{
-					var filePath = rightPart.Left(idxOfColon);
-					fileName = Path.GetFileName(filePath);
-					int lineNo;
-					string txtLine = rightPart.Substring(idxOfColon + lineTag.Length);
-					if (int.TryParse(txtLine, out lineNo))
-						line = lineNo;
-				}
-				else
-				{
-					var filePath = rightPart;
-					fileName = Path.GetFileName(filePath);
-				}
-			}
-			else
-			{
-				fullMethodName = stackTraceLine.Substring(atTag.Length);
+				string location = stackTraceLine.Substring(fileMarkerIndex + fileMarker.Length);
+				(fileName, lineNumber) = ParseStackFrameLocation(location);
 			}
 
-			int lastIdxOfPoint = fullMethodName.LastIndexOf('.');
-			if (lastIdxOfPoint <= 0)
+			int lastDot = qualifiedMethod.LastIndexOf('.');
+			if (lastDot <= 0)
+			{
 				return null;
+			}
 
-			var methodName = fullMethodName.Substring(lastIdxOfPoint + 1);
-			int idxOfBracket = methodName.IndexOf('(');
-			if (idxOfBracket > 0)
-				methodName = methodName.Left(idxOfBracket);
+			string methodName = qualifiedMethod.Substring(lastDot + 1);
+			int parametersStart = methodName.IndexOf('(');
+			if (parametersStart > 0)
+			{
+				methodName = methodName.Left(parametersStart);
+			}
 
-			return new StackTraceFrame(
-				fileName: fileName,
-				methodName: methodName,
-				lineNumber: line);
+			return new StackTraceFrame(fileName, methodName, lineNumber);
 		}
 
-		private StackTraceFrame GetStackTraceFrame()
+		private static (string FileName, int? LineNumber) ParseStackFrameLocation(string location)
 		{
-			var stackTrace = Environment.StackTrace;
-			var stackTraceLines = stackTrace.Split('\n');
-			// ReSharper disable once LoopCanBeConvertedToQuery
-			foreach (var stackTraceLine in stackTraceLines)
+			const string lineMarker = ":line ";
+			int lineMarkerIndex = location.IndexOf(lineMarker, StringComparison.Ordinal);
+			if (lineMarkerIndex <= 0)
 			{
-				var frame = AnalizeStackTraceLine(stackTraceLine);
-				var fileName = frame?.FileName;
-				if (fileName != null && !fileName.Contains("Log"))
-					return frame;
+				return (Path.GetFileName(location), null);
 			}
+
+			string fileName = Path.GetFileName(location.Left(lineMarkerIndex));
+			string lineText = location.Substring(lineMarkerIndex + lineMarker.Length);
+			int? lineNumber = int.TryParse(lineText, out int parsedLineNumber) ? parsedLineNumber : null;
+			return (fileName, lineNumber);
+		}
+
+		private static StackTraceFrame FindCallerFrame()
+		{
+			foreach (string stackTraceLine in Environment.StackTrace.Split('\n'))
+			{
+				StackTraceFrame frame = ParseStackTraceLine(stackTraceLine);
+				string fileName = frame?.FileName;
+				if (fileName is not null && !fileName.Contains("Log"))
+				{
+					return frame;
+				}
+			}
+
 			return null;
 		}
 
-		/// <summary>
-		/// add "namespace" and "severity"
-		/// </summary>
-		/// <param name="loggingInstance"></param>
-		/// <param name="strNamespace"></param>
-		/// <param name="errorLevel"></param>
-		/// <returns></returns>
-		private IEnumerable<ILogValue> GetDefaultFilterableLogValues(
-			object loggingInstance,
-			string strNamespace,
-			LogSeverityEnum errorLevel
-			)
+		private static List<ILogValue> CreateFilterableValues(LogSource source)
 		{
-			var logValues = new List<ILogValue>();
-
-			var errorLevelTxt = errorLevel.ToString();
-
-			//Severity
-			logValues.Add(new LogValue(
-				PredefinedLoggingValueIDs.Severity,
-				errorLevelTxt));
-
-			// Namespace
-			if (loggingInstance != null)
+			var logValues = new List<ILogValue>
 			{
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.Namespace,
-					() =>
-					{
-						var fullNamespace = loggingInstance.GetType().FullName;
-						fullNamespace = fullNamespace.Replace('+', '.');
-						// remove "'1[[*]]"
-						int idxOpen = fullNamespace.IndexOf('`');
-						while (idxOpen > 0)
-						{
-							int idxClose = fullNamespace.IndexOf("]]", StringComparison.Ordinal);
-							if (idxClose > 0)
-								fullNamespace = fullNamespace.Remove(idxOpen, idxClose - idxOpen + 2);
-							idxOpen = fullNamespace.IndexOf('`');
-						}
-						return fullNamespace;
-					}));
+				new LogValue(PredefinedLoggingValueIDs.Severity, source.Severity.ToString())
+			};
 
+			if (source.Instance is not null)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.Namespace, () => GetTypeCategory(source.Instance)));
 			}
-			else if (strNamespace != null)
+			else if (source.ExplicitNamespace is not null)
 			{
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.Namespace,
-					strNamespace));
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.Namespace, source.ExplicitNamespace));
 			}
 
 			return logValues;
 		}
 
-		/// <summary>
-		/// add "namespace", "sebverity", "Timestamp",
-		/// "ExceptionObject","LoggingInstanceID","LoggingText",
-		/// "StackTrace","ThreadId","ThreadName",
-		/// "MethodName", "Filename", "LineNumber",
-		/// </summary>
-		/// <param name="loggingInstance"></param>
-		/// <param name="strNamespace"></param>
-		/// <param name="errorLevel"></param>
-		/// <param name="e"></param>
-		/// <param name="withStackTrace"></param>
-		/// <param name="formattedText"></param>
-		/// <param name="formattedTextParams"></param>
-		/// <returns></returns>
-		private IEnumerable<ILogValue> GetDefaultLogValues(
-			object loggingInstance,
-			string strNamespace,
-			LogSeverityEnum errorLevel,
-			Exception e,
-			bool withStackTrace,
-			string formattedText,
-			params Func<object>[] formattedTextParams
-			)
+		private static string GetTypeCategory(object instance)
 		{
-			var filterableLogValues = GetDefaultFilterableLogValues(
-				loggingInstance: loggingInstance,
-				strNamespace: strNamespace,
-				errorLevel: errorLevel);
-
-			var logValues = new List<ILogValue>();
-
-			logValues.AddRange(filterableLogValues);
-
-			var now = DateTime.Now;
-			//Timestamp
-			logValues.Add(new LogValue(
-				PredefinedLoggingValueIDs.Timestamp,
-				$"{now:yyyyMMddHHmmssfff}"));
-			//ExceptionObject
-			if (e != null)
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.ExceptionObject,
-					ExceptionHelper.DumpException(e)));
-			// LoggingText
-			if (formattedText != null)
+			string category = instance.GetType().FullName.Replace('+', '.');
+			int arityStart = category.IndexOf('`');
+			while (arityStart > 0)
 			{
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.LoggingText,
-					() => formattedTextParams == null || formattedTextParams.Length == 0 ? formattedText : string.Format(
-								formattedText,
-								formattedTextParams
-									.AsEnumerable()
-									.Select(p => p())
-									.ToArray())));
+				int argumentsEnd = category.IndexOf("]]", StringComparison.Ordinal);
+				if (argumentsEnd > 0)
+				{
+					category = category.Remove(arityStart, argumentsEnd - arityStart + 2);
+				}
 
-			}
-			else if (e != null)
-			{
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.LoggingText,
-					ExceptionHelper.DumpException(e)));
+				arityStart = category.IndexOf('`');
 			}
 
+			return category;
+		}
 
-			// StackTrace
-			if (withStackTrace)
-				logValues.Add(new LogValue(
-					PredefinedLoggingValueIDs.StackTrace,
-					() => Environment.StackTrace));
-			// ThreadId
-			logValues.Add(new LogValue(
-				PredefinedLoggingValueIDs.ThreadId,
-				Thread.CurrentThread.ManagedThreadId.ToString(CultureInfo.InvariantCulture)));
-			// ThreadName
-			logValues.Add(new LogValue(
-				PredefinedLoggingValueIDs.ThreadName,
-				() => Thread.CurrentThread.Name ?? "NOT SPECIFIED"));
-			// MethodName, Filename, LineNumber
+		private List<ILogValue> CreateDefaultValues(LogSource source, LogMessage message)
+		{
+			var logValues = CreateFilterableValues(source);
+			logValues.Add(new LogValue(PredefinedLoggingValueIDs.Timestamp, $"{DateTime.Now:yyyyMMddHHmmssfff}"));
+			AddMessageValues(logValues, message);
+			AddThreadValues(logValues);
+
 			if (IsLoggingOfMethodNameActivated)
 			{
-				var stackTraceFrame = GetStackTraceFrame();
-				if (stackTraceFrame != null)
-				{
-					logValues.Add(new LogValue(
-									  PredefinedLoggingValueIDs.MethodName,
-									  stackTraceFrame.MethodName));
-					if (stackTraceFrame.FileName != null)
-						logValues.Add(new LogValue(
-										  PredefinedLoggingValueIDs.Filename,
-										  stackTraceFrame.FileName));
-					if (stackTraceFrame.LineNumber.HasValue)
-						logValues.Add(new LogValue(
-										  PredefinedLoggingValueIDs.Line,
-										  stackTraceFrame.LineNumber.Value.ToString()));
-				}
+				AddCallerLocation(logValues, FindCallerFrame());
 			}
 
 			return logValues;
+		}
+
+		private static void AddMessageValues(List<ILogValue> logValues, LogMessage message)
+		{
+			Exception exception = message.Exception;
+			if (exception is not null)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.ExceptionObject, exception.DumpException()));
+			}
+
+			if (message.Format is not null)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.LoggingText, () => FormatMessage(message)));
+			}
+			else if (exception is not null)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.LoggingText, exception.DumpException()));
+			}
+
+			if (message.IncludeStackTrace)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.StackTrace, () => Environment.StackTrace));
+			}
+		}
+
+		private static string FormatMessage(LogMessage message)
+		{
+			var argumentFuncs = message.ArgumentFuncs;
+			if (argumentFuncs is null || argumentFuncs.Length == 0)
+			{
+				return message.Format;
+			}
+
+			object[] arguments = argumentFuncs.Select(getArgument => getArgument()).ToArray();
+			return string.Format(message.Format, arguments);
+		}
+
+		private static void AddThreadValues(List<ILogValue> logValues)
+		{
+			logValues.Add(new LogValue(
+				PredefinedLoggingValueIDs.ThreadId,
+				Thread.CurrentThread.ManagedThreadId.ToString(CultureInfo.InvariantCulture)));
+			logValues.Add(new LogValue(
+				PredefinedLoggingValueIDs.ThreadName,
+				() => Thread.CurrentThread.Name ?? "NOT SPECIFIED"));
+		}
+
+		private static void AddCallerLocation(List<ILogValue> logValues, StackTraceFrame frame)
+		{
+			if (frame is null)
+			{
+				return;
+			}
+
+			logValues.Add(new LogValue(PredefinedLoggingValueIDs.MethodName, frame.MethodName));
+			if (frame.FileName is not null)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.Filename, frame.FileName));
+			}
+
+			if (frame.LineNumber.HasValue)
+			{
+				logValues.Add(new LogValue(PredefinedLoggingValueIDs.Line, frame.LineNumber.Value.ToString()));
+			}
 		}
 
 		#endregion
@@ -400,7 +306,7 @@ namespace TUtils.Common.Logging
 		// ReSharper disable once UnusedMember.Global
 		public void RegisterLogValueProvider(ILogValueProvider provider)
 		{
-			lock (_syncObj)
+			lock (_providerLock)
 			{
 				if (!_logValueProviders.Contains(provider))
 					_logValueProviders.Add(provider);
@@ -571,36 +477,20 @@ namespace TUtils.Common.Logging
 			LogSeverityEnum errorLevel,
 			IEnumerable<ILogValue> additionalLogValues)
 		{
-			var logValues = GetAllLogValues(
-				loggingInstance: loggingInstance,
-				strNamespace: strNamespace,
-				errorLevel: errorLevel,
-				e: null,
-				withStackTrace: false,
-				justFilterableLogValues: true,
-				additionalLogValues: additionalLogValues,
-				formattedText: null,
-				formattedTextParams: null);
-
-
-			return LoggWriter.IsActive(logValues);
+			var source = new LogSource(loggingInstance, strNamespace, errorLevel);
+			return LoggWriter.IsActive(CollectFilterableValues(source, additionalLogValues));
 		}
 		
 		// ReSharper disable once UnusedMember.Global
 		public ILogValue GetThreadAttachedLogValue(Guid logValueKey)
 		{
-			var threadAttachedLogValues = TThreadStorage<Dictionary<Guid, ILogValue>>.GetData(ThreadlocalStorageData);
-			ILogValue logValue;
-			if (threadAttachedLogValues.TryGetValue(logValueKey, out logValue))
-				return logValue;
-			return null;
+			return GetThreadValues().GetValueOrDefault(logValueKey);
 		}
 
 		// ReSharper disable once UnusedMember.Global
 		public void SetThreadAttachedLogValue(ILogValue logValue)
 		{
-			var threadAttachedLogValues = TThreadStorage<Dictionary<Guid, ILogValue>>.GetData(ThreadlocalStorageData);
-			threadAttachedLogValues[logValue.Key.Guid] = logValue;
+			GetThreadValues()[logValue.Key.Guid] = logValue;
 		}
 
 		public void LogWithAdditionalValues(
@@ -657,33 +547,17 @@ namespace TUtils.Common.Logging
 			params Func<object>[] formattedTextParams
 			)
 		{
-			var fiterableLogValues = GetAllLogValues(
-				loggingInstance: loggingInstance,
-				strNamespace: strNamespace,
-				errorLevel: errorLevel,
-				e: e,
-				withStackTrace: withStackTrace,
-				justFilterableLogValues: true,
-				// ReSharper disable once PossibleMultipleEnumeration
-				additionalLogValues: additionalLogValues,
-				formattedText: formattedText,
-				formattedTextParams: formattedTextParams);
-
-			if (LoggWriter.IsActive(fiterableLogValues))
+			var source = new LogSource(loggingInstance, strNamespace, errorLevel);
+			var filterableValues = CollectFilterableValues(source, additionalLogValues);
+			if (!LoggWriter.IsActive(filterableValues))
 			{
-				var allLogValues = GetAllLogValues(
-					loggingInstance: loggingInstance,
-					strNamespace: strNamespace,
-					errorLevel: errorLevel,
-					e: e,
-					withStackTrace: withStackTrace,
-					justFilterableLogValues: false,
-					// ReSharper disable once PossibleMultipleEnumeration
-					additionalLogValues: additionalLogValues,
-					formattedText: formattedText,
-					formattedTextParams: formattedTextParams);
-				LoggWriter.Write2LogFile(allLogValues);
+				return;
 			}
+
+			var message = new LogMessage(formattedText, formattedTextParams, e, withStackTrace);
+			var defaultValues = CreateDefaultValues(source, message);
+			var logValues = CollectLogValues(source, defaultValues, additionalLogValues, filterableOnly: false);
+			LoggWriter.Write2LogFile(logValues);
 		}
 		
 		#endregion

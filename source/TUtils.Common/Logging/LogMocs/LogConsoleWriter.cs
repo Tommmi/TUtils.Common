@@ -8,9 +8,11 @@ namespace TUtils.Common.Logging.LogMocs
 {
 	public class LogConsoleWriter : LogWriterBase, ILogWriter
 	{
+		private readonly record struct NamespaceRule(string Prefix, bool IsAllowed);
+
 		private readonly LogSeverityEnum _minSeverity;
 		private readonly bool _writeToDebug;
-		private readonly List<KeyValuePair<string, bool>> _configurations;
+		private readonly List<NamespaceRule> _namespaceRules;
 
 		public LogConsoleWriter(
 			LogSeverityEnum minSeverity,
@@ -20,63 +22,62 @@ namespace TUtils.Common.Logging.LogMocs
 		{
 			_minSeverity = minSeverity;
 			_writeToDebug = writeToDebug;
-			_configurations = namespacesWhiteList
-				.Select(k => new KeyValuePair<string, bool>(k == "*" ? "" : k, true))
-				.Concat(namespacesBlackList.Select(k => new KeyValuePair<string, bool>(k == "*" ? "" : k, false)))
-				.OrderByDescending(item => item.Key.Length)
+			_namespaceRules = namespacesWhiteList
+				.Select(prefix => CreateNamespaceRule(prefix, isAllowed: true))
+				.Concat(namespacesBlackList.Select(prefix => CreateNamespaceRule(prefix, isAllowed: false)))
+				.OrderByDescending(rule => rule.Prefix.Length)
 				.ToList();
 		}
 
-		private bool TryGetValue(Dictionary<Guid, ILogValue> logValues, ILoggingValueKey key, out string value)
+		private static NamespaceRule CreateNamespaceRule(string prefix, bool isAllowed)
 		{
-			ILogValue logValue;
-			if (logValues.TryGetValue(key.Guid, out logValue))
-			{
-				value = logValue.Value;
-				return true;
-			}
-			value = string.Empty;
-			return false;
+			return new NamespaceRule(prefix == "*" ? string.Empty : prefix, isAllowed);
 		}
 
 
 		bool ILogWriter.IsActive(Dictionary<Guid, ILogValue> logValues)
 		{
-			string strNamespace;
-			LogSeverityEnum severity;
-			string severityText;
-
-			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Severity, out severityText))
+			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Severity, out string severityText))
+			{
 				return false;
-			if (!Enum.TryParse(severityText, true, out severity))
-				return false;
+			}
 
-			if (severity > _minSeverity)
+			if (!Enum.TryParse(severityText, ignoreCase: true, out LogSeverityEnum severity))
+			{
 				return false;
+			}
 
-			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Namespace, out strNamespace))
+			bool meetsMinSeverity = severity <= _minSeverity;
+			if (!meetsMinSeverity)
+			{
 				return false;
+			}
 
-			return _configurations
-				.FirstOrDefault(c => strNamespace.StartsWith(c.Key, StringComparison.InvariantCultureIgnoreCase))
-				.Value;
+			if (!TryGetValue(logValues, PredefinedLoggingValueIDs.Namespace, out string category))
+			{
+				return false;
+			}
+
+			NamespaceRule matchingRule = _namespaceRules.FirstOrDefault(
+				rule => category.StartsWith(rule.Prefix, StringComparison.InvariantCultureIgnoreCase));
+			return matchingRule.IsAllowed;
 		}
 
 		void ILogWriter.Write2LogFile(Dictionary<Guid, ILogValue> logValues)
 		{
-			if(((ILogWriter)this).IsActive(logValues))
+			if (!((ILogWriter)this).IsActive(logValues))
 			{
-				var text = GetLogTextInExcelStyle(logValues);
-
-				if (_writeToDebug)
-				{
-					Debug.WriteLine(text);
-				}
-				else
-				{
-					Console.WriteLine(text);
-				}
+				return;
 			}
+
+			string text = GetLogTextInExcelStyle(logValues);
+			if (_writeToDebug)
+			{
+				Debug.WriteLine(text);
+				return;
+			}
+
+			Console.WriteLine(text);
 		}
 	}
 }

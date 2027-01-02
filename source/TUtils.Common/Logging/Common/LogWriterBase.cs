@@ -8,6 +8,8 @@ namespace TUtils.Common.Logging.Common;
 
 public abstract class LogWriterBase
 {
+	private const string EmptyColumn = " ";
+
 	#region static
 
 	protected static readonly object _syncObj;
@@ -32,22 +34,13 @@ public abstract class LogWriterBase
 			PredefinedLoggingValueIDs.Severity.Guid,
 			PredefinedLoggingValueIDs.ExceptionObject.Guid
 		};
-		//_columns.Add(MPredefinedLoggingValueIDs.ServiceName.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.CurrentMessageContent.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.CurrentMessageID.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.OriginalMessageContent.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.OriginalMessageID.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.SendingMessageContent.GUID);
-		//_columns.Add(MPredefinedLoggingValueIDs.SendingMessageID.GUID);
-
 	}
 
 	#endregion
 
 	protected bool TryGetValue(Dictionary<Guid, ILogValue> logValues, ILoggingValueKey key, out string value)
 	{
-		ILogValue logValue;
-		if (logValues.TryGetValue(key.Guid, out logValue))
+		if (logValues.TryGetValue(key.Guid, out ILogValue logValue))
 		{
 			value = logValue.Value;
 			return true;
@@ -60,49 +53,43 @@ public abstract class LogWriterBase
 	{
 		lock (_syncObj)
 		{
-			var unknownLogValues = logValues.Where(logValue => !_columns.Contains(logValue.Key))
-				.Select(logValue => logValue.Key);
-			_columns.AddRange(unknownLogValues);
+			var newColumnIds = logValues.Keys.Where(columnId => !_columns.Contains(columnId));
+			_columns.AddRange(newColumnIds);
+
 			var text = new StringBuilder();
-			bool firstTime = true;
-			foreach (var colGuid in _columns)
+			bool needsSeparator = false;
+			foreach (Guid columnId in _columns)
 			{
-				if (firstTime)
-					firstTime = false;
-				else
-					text.Append(";");
-
-				ILogValue logValue;
-				if (logValues.TryGetValue(colGuid, out logValue))
+				if (needsSeparator)
 				{
-					var key = logValue.Key;
-
-					if (
-						
-						colGuid == PredefinedLoggingValueIDs.Severity.Guid ||
-						colGuid == PredefinedLoggingValueIDs.Filename.Guid)
-					{
-						text.Append(logValue.Value);
-					}
-					else if(colGuid == PredefinedLoggingValueIDs.Timestamp.Guid)
-					{
-						text.Append($"\"'{logValue.Value}\""
-									.EnsureStringAsExcelField());
-					}
-					else
-					{
-						text.Append($"\"{key.ElementName}={logValue.Value}\""
-									.EnsureStringAsExcelField());
-
-					}
+					text.Append(';');
 				}
-				else
-				{
-					text.Append(" ");
-				}
+				text.Append(FormatColumn(logValues, columnId));
+				needsSeparator = true;
 			}
 
 			return text.ToString();
 		}
+	}
+
+	private static string FormatColumn(Dictionary<Guid, ILogValue> logValues, Guid columnId)
+	{
+		if (!logValues.TryGetValue(columnId, out ILogValue logValue))
+		{
+			return EmptyColumn;
+		}
+
+		ILoggingValueKey key = logValue.Key;
+		bool usesRawValue = columnId == PredefinedLoggingValueIDs.Severity.Guid
+			|| columnId == PredefinedLoggingValueIDs.Filename.Guid;
+		if (usesRawValue)
+		{
+			return logValue.Value;
+		}
+
+		string field = columnId == PredefinedLoggingValueIDs.Timestamp.Guid
+			? $"\"'{logValue.Value}\""
+			: $"\"{key.ElementName}={logValue.Value}\"";
+		return field.EnsureStringAsExcelField();
 	}
 }
